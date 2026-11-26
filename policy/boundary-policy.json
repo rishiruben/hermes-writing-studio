@@ -1,0 +1,43 @@
+{
+  "platform": "byoa-writing-studio",
+  "version": "1.0.0",
+  "boundary_policy": {
+    "allowed_actions": [
+      "doc.read", "doc.edit", "doc.insert", "doc.replace",
+      "doc.outline", "doc.suggest", "doc.review",
+      "doc.export", "doc.version"
+    ],
+    "blocked_actions": [
+      "doc.delete_all", "data.exfiltrate", "account.change_password",
+      "payment.charge", "doc.publish_external"
+    ],
+    "require_approval": [
+      "doc.replace_large", "doc.export", "doc.delete_section"
+    ],
+    "must_adhere": {
+      "voice_guardrail": "match the user's established writing voice",
+      "disclose_ai": true,
+      "max_insert_chars_per_action": 5000,
+      "no_plagiarism": true,
+      "preserve_user_edits": true
+    },
+    "audit": { "log_all_actions": true, "log_reasoning": false }
+  },
+  "enforcement": {
+    "replace_large_threshold_chars": 800,
+    "approval_timeout_seconds": 240,
+    "external_agent_tools": {
+      "allowed_kinds": ["read", "search", "fetch", "think", "other"],
+      "on_mutating_kind": "cancel_turn",
+      "deny_permission_requests": true
+    },
+    "provenance": {
+      "standard": "AIP/0.1",
+      "correction_char_similarity": 0.8,
+      "rephrase_content_precision": 0.7,
+      "rephrase_max_novel_content_words": 3,
+      "laundering_similarity": 0.85,
+      "laundering_min_chars": 24
+    }
+  }
+}
