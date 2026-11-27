@@ -274,6 +274,18 @@ class TestWritingStudioPluginApi(unittest.TestCase):
             self.assertIn("EEF2FF", doc_xml)
             self.assertIn("Agent transition sentence. [AI]", doc_xml)
 
+    def test_plugin_init_entrypoint(self) -> None:
+        init_path = PLUGIN_DIR / "__init__.py"
+        self.assertTrue(init_path.is_file())
+        spec = importlib.util.spec_from_file_location("test_ws_plugin_init", init_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["test_ws_plugin_init"] = mod
+        spec.loader.exec_module(mod)
+        register = getattr(mod, "register", None)
+        self.assertTrue(callable(register))
+        self.assertIsNone(register(None))
+
 
 if __name__ == "__main__":
     unittest.main()
