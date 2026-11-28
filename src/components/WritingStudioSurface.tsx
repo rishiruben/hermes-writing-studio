@@ -4,9 +4,17 @@ import { atom, host, useValue } from '@hermes/plugin-sdk';
 import { useDocumentState } from '../hooks/useDocumentState.ts';
 import { ApprovalsAuditDialog } from './ApprovalsAuditDialog.tsx';
 import { ExportDialog } from './ExportDialog.tsx';
-import { DownloadIcon, HistoryIcon, PlusIcon, ShieldIcon } from './Icons.tsx';
+import {
+  ColumnsIcon,
+  DownloadIcon,
+  HistoryIcon,
+  MaximizeIcon,
+  PanelRightIcon,
+  PlusIcon,
+  ShieldIcon,
+} from './Icons.tsx';
 import { NoctowlRail } from './NoctowlRail.tsx';
-import { StudioEditor } from './StudioEditor.tsx';
+import { StudioEditor, type HeadingFocusRequest } from './StudioEditor.tsx';
 import { VersionsDialog } from './VersionsDialog.tsx';
 
 export const $exportDialogSignal = atom<number>(0);
@@ -17,11 +25,16 @@ export function triggerExportDialog(): void {
 
 interface WritingStudioSurfaceProps {
   mode: 'page' | 'pane';
+  onOpenFull: () => void;
+  onOpenSplit: () => void;
 }
 
-export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode }) => {
+export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
+  mode,
+  onOpenFull,
+  onOpenSplit,
+}) => {
   const docSelectId = useId();
-  const titleInputId = useId();
   const exportSignal = useValue($exportDialogSignal);
   const activeSession = useValue(host.state.focusedStoredSessionId);
 
@@ -29,6 +42,8 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode
   const [auditOpen, setAuditOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(true);
+  const [focusHeading, setFocusHeading] = useState<HeadingFocusRequest | null>(null);
 
   useEffect(() => {
     if (exportSignal > 0) {
@@ -36,7 +51,44 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode
     }
   }, [exportSignal]);
 
-  const handlePolishDictated = async (transcript: string) => {
+  const stagePromptInChat = async (prompt: string, statusNotice: string) => {
+    const delivered = await host.composer.setDraft(activeSession ?? null, prompt);
+    if (delivered) {
+      host.composer.focus(activeSession ?? null);
+      state.setStatusMessage(statusNotice);
+      return;
+    }
+
+    if (mode === 'page') {
+      onOpenSplit();
+      window.setTimeout(() => {
+        const sid = host.state.focusedStoredSessionId.get();
+        void host.composer.setDraft(sid ?? null, prompt).then((ok) => {
+          if (ok) {
+            host.composer.focus(sid ?? null);
+          }
+        });
+      }, 280);
+      return;
+    }
+
+    host.notify({
+      kind: 'info',
+      title: 'Writing Studio',
+      message: 'Focus a chat pane alongside Writing Studio to send prompts to Noctowl.',
+    });
+  };
+
+  const handleSendInstructionToChat = (instruction: string) => {
+    const prompt = [
+      `[Writing Studio document "${state.title}" (${state.docId})]`,
+      instruction,
+      'Follow AIP/0.1: keep corrections and close rephrases faithful to my dictated ideas, and clearly separate any net-new additions.',
+    ].join('\n\n');
+    void stagePromptInChat(prompt, 'Prompt drafted into Noctowl chat.');
+  };
+
+  const handlePolishDictated = (transcript: string) => {
     const prompt = [
       `Polish this freshly dictated passage from "${state.title}" (${state.docId}) while preserving my exact ideas:`,
       '',
@@ -44,18 +96,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode
       '',
       'Fix grammar or light phrasing only where needed; any net-new transitions or expansions must stay separable for AIP/0.1 attribution.',
     ].join('\n');
-
-    const ok = await host.composer.setDraft(activeSession ?? null, prompt);
-    if (ok) {
-      host.composer.focus(activeSession ?? null);
-      state.setStatusMessage('Dictated passage staged in Noctowl chat.');
-    } else {
-      host.notify({
-        kind: 'info',
-        title: 'Writing Studio',
-        message: 'Open a chat pane alongside Writing Studio to polish with Noctowl.',
-      });
-    }
+    void stagePromptInChat(prompt, 'Dictated passage staged in Noctowl chat.');
   };
 
   return (
@@ -72,68 +113,79 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode
             onChange={(e) => state.selectDoc(e.target.value)}
           >
             {state.documents.length === 0 ? (
-              <option value={state.docId}>{state.title}</option>
+              <option value={state.docId}>{state.title || 'Untitled Draft'}</option>
             ) : (
               state.documents.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.title}
+                  {d.title || 'Untitled Draft'}
                 </option>
               ))
             )}
           </select>
 
-          <label htmlFor={titleInputId} className="hws-visually-hidden">
-            Document title
-          </label>
-          <input
-            id={titleInputId}
-            type="text"
-            className="hws-title-input"
-            value={state.title}
-            onChange={(e) => state.handleTitleChange(e.target.value)}
-          />
+          <button
+            type="button"
+            className="hws-btn hws-btn-icon"
+            aria-label="New document"
+            title="New document"
+            onClick={() => void state.handleNewDocument()}
+          >
+            <PlusIcon />
+          </button>
+
+          <span className="hws-stat-pill" title="AIP/0.1 Provenance Ratio">
+            {state.stats.words}w &middot; {state.stats.aiPercent}% AI
+          </span>
         </div>
 
         <div className="hws-header-actions">
-          <span className="hws-stat-pill" title="AIP/0.1 Provenance Ratio">
-            {state.stats.words} words | {state.stats.aiPercent}% AI
-          </span>
-
-          <button type="button" className="hws-btn" title="New document" onClick={() => void state.handleNewDocument()}>
-            <PlusIcon />
-            <span>New</span>
-          </button>
-
-          <button type="button" className="hws-btn" title="Snapshots" onClick={() => setVersionsOpen(true)}>
+          <button type="button" className="hws-btn" aria-label="Snapshots" title="Snapshots" onClick={() => setVersionsOpen(true)}>
             <HistoryIcon />
-            <span>Snapshots</span>
+            <span className="hws-btn-label">Snapshots</span>
           </button>
 
-          <button type="button" className="hws-btn" title="Audit log" onClick={() => setAuditOpen(true)}>
+          <button type="button" className="hws-btn" aria-label="Audit log" title="Audit log" onClick={() => setAuditOpen(true)}>
             <ShieldIcon />
-            <span>Audit</span>
+            <span className="hws-btn-label">Audit</span>
           </button>
 
-          <button type="button" className="hws-btn hws-btn-primary" onClick={() => setExportOpen(true)}>
+          <button type="button" className="hws-btn hws-btn-primary" aria-label="Export" title="Export" onClick={() => setExportOpen(true)}>
             <DownloadIcon />
-            <span>Export</span>
+            <span className="hws-btn-label">Export</span>
           </button>
+
+          {mode === 'page' && (
+            <button
+              type="button"
+              className="hws-btn hws-btn-icon"
+              aria-pressed={railOpen}
+              aria-label="Toggle Noctowl & outline sidebar"
+              title="Toggle Noctowl & outline sidebar"
+              onClick={() => setRailOpen((v) => !v)}
+            >
+              <PanelRightIcon />
+            </button>
+          )}
 
           {mode === 'page' ? (
             <button
               type="button"
               className="hws-btn"
-              onClick={() => {
-                host.undismissPane?.('writing-studio:canvas');
-                host.revealPane?.('writing-studio:canvas');
-                host.navigate('/');
-              }}
+              title="Open Writing Studio side-by-side with Noctowl chat"
+              onClick={onOpenSplit}
             >
-              Dock split pane
+              <ColumnsIcon />
+              <span className="hws-btn-label">Split with chat</span>
             </button>
           ) : (
-            <button type="button" className="hws-btn" onClick={() => host.navigate('/writing-studio')}>
-              Full view
+            <button
+              type="button"
+              className="hws-btn"
+              title="Expand Writing Studio to full screen"
+              onClick={onOpenFull}
+            >
+              <MaximizeIcon />
+              <span className="hws-btn-label">Full screen</span>
             </button>
           )}
         </div>
@@ -142,17 +194,22 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode
       <div className="hws-body">
         <StudioEditor
           docId={state.docId}
+          title={state.title}
           content={state.content}
+          stats={state.stats}
+          saveState={state.saveState}
+          focusHeadingRequest={focusHeading}
+          onTitleChange={state.handleTitleChange}
           onChange={state.handleEditorChange}
           onOutlineChange={state.setOutline}
           onDictationRecorded={(t) => void state.handleDictationRecorded(t)}
-          onPolishDictated={(t) => void handlePolishDictated(t)}
+          onPolishDictated={handlePolishDictated}
         />
 
-        {mode === 'page' && (
+        {mode === 'page' && railOpen && (
           <NoctowlRail
             docId={state.docId}
-            title={state.title}
+            content={state.content}
             outline={state.outline}
             dictationCount={state.dictationCount}
             pendingApprovals={state.pendingApprovals}
@@ -160,6 +217,10 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({ mode
             backendOnline={state.backendOnline}
             onAgentAction={state.handleAgentAction}
             onResolveApproval={state.handleResolveApproval}
+            onSelectHeading={(item) =>
+              setFocusHeading({ id: item.id, text: item.text, seq: Date.now() })
+            }
+            onSendToChat={handleSendInstructionToChat}
             onStatus={state.setStatusMessage}
           />
         )}

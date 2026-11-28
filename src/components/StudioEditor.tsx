@@ -20,9 +20,20 @@ export function triggerStudioDictation(): void {
 
 const nonOverridableAipKey = new PluginKey('nonOverridableAip');
 
+export interface HeadingFocusRequest {
+  id: string | null;
+  text: string;
+  seq: number;
+}
+
 interface StudioEditorProps {
   docId: string;
+  title: string;
   content: Record<string, unknown>;
+  stats: ProvenanceStats;
+  saveState: 'idle' | 'saving' | 'saved' | 'error';
+  focusHeadingRequest?: HeadingFocusRequest | null;
+  onTitleChange: (title: string) => void;
   onChange: (content: Record<string, unknown>, stats: ProvenanceStats) => void;
   onOutlineChange: (outline: OutlineItem[]) => void;
   onDictationRecorded: (transcript: string) => void;
@@ -31,13 +42,19 @@ interface StudioEditorProps {
 
 export const StudioEditor: React.FC<StudioEditorProps> = ({
   docId,
+  title,
   content,
+  stats,
+  saveState,
+  focusHeadingRequest,
+  onTitleChange,
   onChange,
   onOutlineChange,
   onDictationRecorded,
   onPolishDictated,
 }) => {
   const editorId = useId();
+  const titleInputId = useId();
   const dictateSignal = useValue($dictateTrigger);
   const [provenanceLens, setProvenanceLens] = useState(false);
   const [lastDictated, setLastDictated] = useState('');
@@ -51,7 +68,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       }),
       TableKit.configure({ table: { resizable: false } }),
     ],
-    content: content || '<p>Begin drafting or start voice dictation.</p>',
+    content: content || '',
     editorProps: {
       attributes: {
         id: editorId,
@@ -96,6 +113,26 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       onOutlineChange(extractOutline(editor.state.doc));
     }
   }, [content, editor, onOutlineChange]);
+
+  // Scroll/focus requested outline heading inside TipTap
+  useEffect(() => {
+    if (!editor || !focusHeadingRequest) return;
+    let targetPos: number | null = null;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name !== 'heading') return true;
+      if (focusHeadingRequest.id && node.attrs.id === focusHeadingRequest.id) {
+        targetPos = pos + 1;
+        return false;
+      }
+      if (targetPos === null && node.textContent === focusHeadingRequest.text) {
+        targetPos = pos + 1;
+      }
+      return true;
+    });
+    if (targetPos !== null) {
+      editor.chain().focus().setTextSelection(targetPos).scrollIntoView().run();
+    }
+  }, [editor, focusHeadingRequest]);
 
   const handleVoiceFinal = useCallback(
     (transcript: string) => {
@@ -149,6 +186,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   if (!editor) return null;
 
   const showVoiceStrip = voice.isListening || voice.isTranscribing || Boolean(voice.error) || Boolean(lastDictated);
+  const saveLabel = saveState === 'saving' ? 'Saving...' : saveState === 'error' ? 'Offline' : 'Saved';
 
   return (
     <div className="hws-main">
@@ -178,7 +216,15 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
             ) : voice.isListening ? (
               <>
                 <span className="hws-voice-dot" aria-hidden="true" />
-                <span aria-live="polite" style={{ color: 'var(--hws-fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span
+                  aria-live="polite"
+                  style={{
+                    color: 'var(--hws-fg-muted)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   {voice.interimTranscript || `Listening (${voice.engine})...`}
                 </span>
               </>
@@ -224,6 +270,27 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       )}
 
       <div className="hws-canvas-scroll hws-tiptap-wrap" data-provenance-lens={provenanceLens ? 'true' : 'false'}>
+        <div className="hws-page-header">
+          <label htmlFor={titleInputId} className="hws-visually-hidden">
+            Document title
+          </label>
+          <input
+            id={titleInputId}
+            type="text"
+            className="hws-page-title"
+            value={title}
+            placeholder="Untitled draft"
+            onChange={(e) => onTitleChange(e.target.value)}
+          />
+          <div className="hws-page-meta">
+            <span>{stats.words} words</span>
+            <span aria-hidden="true">&middot;</span>
+            <span>{stats.humanWords} human / {stats.aiWords} AI ({stats.aiPercent}%)</span>
+            <span aria-hidden="true">&middot;</span>
+            <span>{saveLabel}</span>
+          </div>
+        </div>
+
         <EditorContent editor={editor} />
       </div>
     </div>

@@ -215,11 +215,11 @@ export const StudioToolbar: React.FC<StudioToolbarProps> = ({
         <button
           type="button"
           className="hws-tool-btn"
+          aria-label="Clear formatting (keeps AI provenance)"
           title="Clear formatting (keeps AI provenance)"
           onClick={onClearFormattingSafe}
         >
           <ClearFormatIcon />
-          <span>Clear formatting</span>
         </button>
       </div>
 
@@ -250,10 +250,12 @@ export const StudioToolbar: React.FC<StudioToolbarProps> = ({
           type="button"
           className="hws-tool-btn"
           aria-pressed={provenanceLens}
+          aria-label="Toggle AI provenance lens"
+          title="Highlight human-authored paragraphs vs. AI sentences"
           onClick={onToggleProvenanceLens}
         >
           <EyeIcon />
-          <span>Provenance lens</span>
+          <span>AI lens</span>
         </button>
       </div>
     </div>
