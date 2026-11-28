@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import zipfile
@@ -378,6 +379,38 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         del_res = self.client.delete("/api/plugins/writing-studio/focus")
         self.assertEqual(del_res.status_code, 200)
         self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Unrelated chat"))
+
+    def test_concurrent_plugin_api_sibling_imports(self) -> None:
+        for name in list(sys.modules):
+            if name == "writing_studio_backend" or name.startswith("writing_studio_backend."):
+                sys.modules.pop(name, None)
+
+        barrier = threading.Barrier(8)
+        errors: list[Exception] = []
+        loaded: list[tuple[Any, Any]] = []
+        guard = threading.Lock()
+
+        def _worker(idx: int) -> None:
+            try:
+                spec = importlib.util.spec_from_file_location(f"test_ws_concurrent_{idx}", API_PATH)
+                assert spec and spec.loader
+                mod = importlib.util.module_from_spec(spec)
+                barrier.wait(timeout=5)
+                spec.loader.exec_module(mod)
+                with guard:
+                    loaded.append((mod.DocumentAuthority, mod.StudioStorage))
+            except Exception as exc:  # pragma: no cover - regression assertion
+                with guard:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(loaded), 8)
 
 
 if __name__ == "__main__":

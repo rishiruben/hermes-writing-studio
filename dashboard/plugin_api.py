@@ -10,6 +10,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import types
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -17,36 +19,48 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-import types
-
 _HERE = Path(__file__).resolve().parent
 _PKG_NAME = "writing_studio_backend"
-if _PKG_NAME not in sys.modules:
-    _pkg = types.ModuleType(_PKG_NAME)
-    _pkg.__path__ = [str(_HERE)]
-    _pkg.__package__ = _PKG_NAME
-    sys.modules[_PKG_NAME] = _pkg
+_INIT_LOCK = threading.RLock()
+
+with _INIT_LOCK:
+    _pkg = sys.modules.get(_PKG_NAME)
+    if _pkg is None:
+        _pkg = types.ModuleType(_PKG_NAME)
+        _pkg.__path__ = [str(_HERE)]
+        _pkg.__package__ = _PKG_NAME
+        _pkg._load_lock = threading.RLock()  # type: ignore[attr-defined]
+        _pkg = sys.modules.setdefault(_PKG_NAME, _pkg)
+    _LOAD_LOCK: threading.RLock = getattr(_pkg, "_load_lock", _INIT_LOCK)
 
 
 def _load_sibling(module_name: str):
     qualified = f"{_PKG_NAME}.{module_name}"
-    if qualified in sys.modules:
-        return sys.modules[qualified]
-    path = _HERE / f"{module_name}.py"
-    spec = importlib.util.spec_from_file_location(qualified, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load sibling module {path}")
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = _PKG_NAME
-    sys.modules[qualified] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    with _LOAD_LOCK:
+        existing = sys.modules.get(qualified)
+        if existing is not None and getattr(existing, "__ws_loaded__", False):
+            return existing
+        path = _HERE / f"{module_name}.py"
+        spec = importlib.util.spec_from_file_location(qualified, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load sibling module {path}")
+        mod = importlib.util.module_from_spec(spec)
+        mod.__package__ = _PKG_NAME
+        sys.modules[qualified] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(qualified, None)
+            raise
+        setattr(mod, "__ws_loaded__", True)
+        return mod
 
 
-_storage_mod = _load_sibling("storage")
-_aip_mod = _load_sibling("aip_classifier")
-_authority_mod = _load_sibling("authority")
-_exporter_mod = _load_sibling("exporter")
+with _LOAD_LOCK:
+    _storage_mod = _load_sibling("storage")
+    _aip_mod = _load_sibling("aip_classifier")
+    _authority_mod = _load_sibling("authority")
+    _exporter_mod = _load_sibling("exporter")
 
 StudioStorage = _storage_mod.StudioStorage
 DocumentAuthority = _authority_mod.DocumentAuthority

@@ -143,7 +143,8 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             lines.append(
                 "Tools: use `writing_studio_read` before editing to get exact block IDs & prose; "
                 "`writing_studio_insert` / `writing_studio_replace` to edit safely under AIP/0.1; "
-                "and `writing_studio_add_handoff_note` after major edits so any next agent you switch to has continuity. "
+                "and `writing_studio_add_handoff_note` after major edits so any next agent you switch to has continuity "
+                '(if tools are deferred in Tier-1, discover them with `tool_search` for `"writing_studio"`). '
                 "Do NOT use computer_use/screenshots to read Writing Studio."
             )
             lines.append("</writing_studio_live_context>")
