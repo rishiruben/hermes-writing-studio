@@ -1,0 +1,12 @@
+name: writing-studio
+label: Writing Studio
+kind: standalone
+version: 0.1.0
+author: rishiruben
+description: >
+  Long-form writing canvas for Hermes Desktop with live Noctowl collaboration,
+  real-time voice dictation corpus tracking, scoped agent authority, and
+  non-overridable AIP/0.1 AI Provenance formatting.
+requires_hermes: ">=0.21.6"
+provides_tools: []
+provides_hooks: []

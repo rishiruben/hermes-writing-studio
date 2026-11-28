@@ -1,0 +1,32 @@
+{
+  "name": "hermes-writing-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hermes Desktop long-form writing studio plugin with voice dictation, scoped agent authority, and non-overridable AIP/0.1 provenance.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 tests/classifier.test.ts tests/aip-guard.test.ts tests/bundle-contract.test.ts",
+    "test:py": "/Users/Rishi/.hermes/hermes-agent/venv/bin/python -m unittest discover -s tests -p \"test_*.py\" -v",
+    "lint:desktop": "node scripts/lint-desktop.mjs",
+    "install:hermes": "node scripts/install-local.mjs"
+  },
+  "dependencies": {
+    "@tiptap/core": "^3.31.4",
+    "@tiptap/extension-table": "^3.31.4",
+    "@tiptap/pm": "^3.31.4",
+    "@tiptap/react": "^3.31.4",
+    "@tiptap/starter-kit": "^3.31.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

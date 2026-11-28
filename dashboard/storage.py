@@ -1,0 +1,451 @@
+"""SQLite persistence for Hermes Writing Studio.
+
+Stores documents, versions, dictation corpus (first-class human utterances),
+AI sentence anti-laundering ledger, pending approvals, and a SHA-256
+hash-chained audit log.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+GENESIS_HASH = "GENESIS_" + ("0" * 64)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class StudioStorage:
+    def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self.db_path = str(db_path)
+        self._lock = threading.RLock()
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        if self.db_path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode = WAL")
+        self._init_tables()
+
+    def _init_tables(self) -> None:
+        with self._lock:
+            self.conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_agent_action_id TEXT,
+                    user_edited_block_ids TEXT DEFAULT '[]'
+                );
+
+                CREATE TABLE IF NOT EXISTS doc_versions (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    comment TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (doc_id) REFERENCES documents (id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS dictation_corpus (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    transcript TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (doc_id) REFERENCES documents (id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_dictation_doc ON dictation_corpus (doc_id);
+
+                CREATE TABLE IF NOT EXISTS ai_sentences_ledger (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    text_norm TEXT NOT NULL,
+                    content_words TEXT NOT NULL,
+                    agent TEXT NOT NULL,
+                    action_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_ledger_norm ON ai_sentences_ledger (text_norm);
+                CREATE INDEX IF NOT EXISTS idx_ledger_doc ON ai_sentences_ledger (doc_id);
+
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id TEXT PRIMARY KEY,
+                    entry_index INTEGER NOT NULL,
+                    action TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    doc_id TEXT,
+                    status TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    prev_hash TEXT NOT NULL,
+                    entry_hash TEXT NOT NULL,
+                    timestamp TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_audit_idx ON audit_log (entry_index);
+
+                CREATE TABLE IF NOT EXISTS pending_approvals (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT
+                );
+                """
+            )
+            self.conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self.conn.close()
+
+    # --- Hash-Chained Audit Log ---
+
+    def append_audit_log(
+        self,
+        action: str,
+        actor: str,
+        doc_id: Optional[str],
+        status: str,
+        details: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self._lock:
+            last = self.conn.execute(
+                "SELECT entry_index, entry_hash FROM audit_log ORDER BY entry_index DESC LIMIT 1"
+            ).fetchone()
+            entry_index = (int(last["entry_index"]) if last else 0) + 1
+            prev_hash = str(last["entry_hash"]) if last else GENESIS_HASH
+            timestamp = _utc_now()
+            entry_id = f"audit_{int(time.time() * 1000)}_{entry_index}"
+            details_json = json.dumps(details, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            hash_input = f"{entry_index}|{action}|{actor}|{doc_id or ''}|{status}|{details_json}|{prev_hash}|{timestamp}"
+            entry_hash = hashlib.sha256(hash_input.encode("utf-8")).hexdigest()
+
+            self.conn.execute(
+                """
+                INSERT INTO audit_log
+                (id, entry_index, action, actor, doc_id, status, details_json, prev_hash, entry_hash, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (entry_id, entry_index, action, actor, doc_id, status, details_json, prev_hash, entry_hash, timestamp),
+            )
+            self.conn.commit()
+            return {
+                "id": entry_id,
+                "entryIndex": entry_index,
+                "action": action,
+                "actor": actor,
+                "docId": doc_id,
+                "status": status,
+                "details": details,
+                "prevHash": prev_hash,
+                "entryHash": entry_hash,
+                "timestamp": timestamp,
+            }
+
+    def verify_audit_log(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM audit_log ORDER BY entry_index ASC").fetchall()
+        prev_hash = GENESIS_HASH
+        for i, row in enumerate(rows):
+            if int(row["entry_index"]) != i + 1:
+                return {
+                    "valid": False,
+                    "checked": i,
+                    "error": f"Index mismatch at position {i}: expected {i + 1}, got {row['entry_index']}",
+                }
+            if row["prev_hash"] != prev_hash:
+                return {
+                    "valid": False,
+                    "checked": i,
+                    "error": f"Chain broken at index {row['entry_index']}: prevHash mismatch",
+                }
+            hash_input = (
+                f"{row['entry_index']}|{row['action']}|{row['actor']}|{row['doc_id'] or ''}|"
+                f"{row['status']}|{row['details_json']}|{row['prev_hash']}|{row['timestamp']}"
+            )
+            expected = hashlib.sha256(hash_input.encode("utf-8")).hexdigest()
+            if expected != row["entry_hash"]:
+                return {
+                    "valid": False,
+                    "checked": i,
+                    "error": f"Tamper detected at index {row['entry_index']}: hash mismatch",
+                }
+            prev_hash = row["entry_hash"]
+        return {"valid": True, "checked": len(rows)}
+
+    def get_audit_entries(self, doc_id: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            if doc_id:
+                rows = self.conn.execute(
+                    "SELECT * FROM audit_log WHERE doc_id = ? OR doc_id IS NULL ORDER BY entry_index DESC LIMIT ?",
+                    (doc_id, limit),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM audit_log ORDER BY entry_index DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "entryIndex": r["entry_index"],
+                "action": r["action"],
+                "actor": r["actor"],
+                "docId": r["doc_id"],
+                "status": r["status"],
+                "details": json.loads(r["details_json"]),
+                "prevHash": r["prev_hash"],
+                "entryHash": r["entry_hash"],
+                "timestamp": r["timestamp"],
+            }
+            for r in rows
+        ]
+
+    # --- Documents ---
+
+    def get_document(self, doc_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_documents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, title, content, updated_at, created_at FROM documents ORDER BY updated_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_document(
+        self,
+        doc_id: str,
+        title: str,
+        content_json: str,
+        edited_block_ids: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            existing = self.get_document(doc_id)
+            if existing:
+                user_edited = json.loads(existing.get("user_edited_block_ids") or "[]")
+                if edited_block_ids:
+                    for bid in edited_block_ids:
+                        if bid not in user_edited:
+                            user_edited.append(bid)
+                self.conn.execute(
+                    """
+                    UPDATE documents
+                    SET title = ?, content = ?, updated_at = ?, user_edited_block_ids = ?
+                    WHERE id = ?
+                    """,
+                    (title, content_json, now, json.dumps(user_edited), doc_id),
+                )
+                self.conn.commit()
+            else:
+                self.conn.execute(
+                    """
+                    INSERT INTO documents
+                    (id, title, content, created_at, updated_at, last_agent_action_id, user_edited_block_ids)
+                    VALUES (?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (doc_id, title, content_json, now, now, json.dumps(edited_block_ids or [])),
+                )
+                self.conn.commit()
+                self.create_version(doc_id, 1, content_json, "user", "Initial creation")
+            return self.get_document(doc_id)  # type: ignore[return-value]
+
+    def delete_document(self, doc_id: str) -> bool:
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+            self.conn.execute("DELETE FROM ai_sentences_ledger WHERE doc_id = ?", (doc_id,))
+            self.conn.execute("DELETE FROM pending_approvals WHERE doc_id = ?", (doc_id,))
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def reset_user_edited_blocks(self, doc_id: str, last_agent_action_id: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "UPDATE documents SET user_edited_block_ids = '[]', last_agent_action_id = ? WHERE id = ?",
+                (last_agent_action_id, doc_id),
+            )
+            self.conn.commit()
+
+    # --- Versions ---
+
+    def create_version(
+        self,
+        doc_id: str,
+        version_number: int,
+        content_json: str,
+        created_by: str,
+        comment: str,
+    ) -> dict[str, Any]:
+        ver_id = f"ver_{doc_id}_{version_number}_{int(time.time() * 1000)}"
+        now = _utc_now()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO doc_versions (id, doc_id, version, content, created_by, comment, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ver_id, doc_id, version_number, content_json, created_by, comment, now),
+            )
+            self.conn.commit()
+        return {
+            "id": ver_id,
+            "doc_id": doc_id,
+            "version": version_number,
+            "content": content_json,
+            "created_by": created_by,
+            "comment": comment,
+            "created_at": now,
+        }
+
+    def get_versions(self, doc_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM doc_versions WHERE doc_id = ? ORDER BY version DESC",
+                (doc_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_version(self, version_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM doc_versions WHERE id = ?", (version_id,)).fetchone()
+        return dict(row) if row else None
+
+    # --- Dictation Corpus ---
+
+    def add_dictation(self, doc_id: str, transcript: str, source: str = "editor") -> dict[str, Any]:
+        entry_id = f"dic_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO dictation_corpus (id, doc_id, transcript, source, created_at) VALUES (?, ?, ?, ?, ?)",
+                (entry_id, doc_id, transcript, source, now),
+            )
+            self.conn.commit()
+        return {"id": entry_id, "doc_id": doc_id, "transcript": transcript, "source": source, "created_at": now}
+
+    def get_dictation_texts(self, doc_id: str) -> list[str]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT transcript FROM dictation_corpus WHERE doc_id = ? ORDER BY created_at ASC",
+                (doc_id,),
+            ).fetchall()
+        return [str(r["transcript"]) for r in rows]
+
+    # --- AI Sentences Ledger (Anti-Laundering) ---
+
+    def record_ai_sentences(
+        self,
+        doc_id: str,
+        sentences: list[dict[str, Any]],
+        agent: str,
+        action_id: str,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            for s in sentences:
+                norm = str(s["norm"])
+                sid = f"ai_{hashlib.md5(f'{doc_id}:{norm}'.encode('utf-8')).hexdigest()}"
+                self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ai_sentences_ledger
+                    (id, doc_id, text_norm, content_words, agent, action_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (sid, doc_id, norm, json.dumps(s["contentWords"]), agent, action_id, now),
+                )
+            self.conn.commit()
+
+    def get_ai_sentences(self, doc_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT text_norm, content_words FROM ai_sentences_ledger WHERE doc_id = ?",
+                (doc_id,),
+            ).fetchall()
+        return [
+            {"text_norm": r["text_norm"], "content_words": json.loads(r["content_words"])}
+            for r in rows
+        ]
+
+    # --- Pending Approvals ---
+
+    def create_approval(
+        self,
+        doc_id: str,
+        action: str,
+        description: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        appr_id = f"appr_{int(time.time() * 1000)}_{uuid.uuid4().hex[:5]}"
+        now = _utc_now()
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO pending_approvals (id, doc_id, action, description, payload_json, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (appr_id, doc_id, action, description, payload_json, now),
+            )
+            self.conn.commit()
+        return {
+            "id": appr_id,
+            "doc_id": doc_id,
+            "action": action,
+            "description": description,
+            "payload_json": payload_json,
+            "status": "pending",
+            "created_at": now,
+            "resolved_at": None,
+        }
+
+    def get_approval(self, approval_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM pending_approvals WHERE id = ?", (approval_id,)).fetchone()
+        return dict(row) if row else None
+
+    def resolve_approval(self, approval_id: str, status: str) -> Optional[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            self.conn.execute(
+                "UPDATE pending_approvals SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'",
+                (status, now, approval_id),
+            )
+            self.conn.commit()
+            return self.get_approval(approval_id)
+
+    def get_pending_approvals(self, doc_id: Optional[str] = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if doc_id:
+                rows = self.conn.execute(
+                    "SELECT * FROM pending_approvals WHERE doc_id = ? AND status = 'pending' ORDER BY created_at ASC",
+                    (doc_id,),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM pending_approvals WHERE status = 'pending' ORDER BY created_at ASC"
+                ).fetchall()
+        return [dict(r) for r in rows]
