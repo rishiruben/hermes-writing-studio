@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useId, useState } from 'react';
 import { atom, host, useValue } from '@hermes/plugin-sdk';
+import { clearStudioFocus, sendStudioFocus } from '../api/studio-api.ts';
 import { useDocumentState } from '../hooks/useDocumentState.ts';
 import { ApprovalsAuditDialog } from './ApprovalsAuditDialog.tsx';
 import { ExportDialog } from './ExportDialog.tsx';
@@ -37,12 +38,14 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
   const docSelectId = useId();
   const exportSignal = useValue($exportDialogSignal);
   const activeSession = useValue(host.state.focusedStoredSessionId);
+  const activeProfile = useValue(host.state.profile);
 
   const state = useDocumentState();
   const [auditOpen, setAuditOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(true);
+  const [selectionText, setSelectionText] = useState('');
   const [focusHeading, setFocusHeading] = useState<HeadingFocusRequest | null>(null);
 
   useEffect(() => {
@@ -50,6 +53,32 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
       setExportOpen(true);
     }
   }, [exportSignal]);
+
+  // Publish live focus state + selection to shared backend so any agent immediately sees this document
+  useEffect(() => {
+    const publish = () => {
+      void sendStudioFocus({
+        docId: state.docId,
+        title: state.title,
+        mode,
+        selectionText,
+        activeProfile: activeProfile || '',
+      }).catch(() => undefined);
+    };
+
+    const debounce = window.setTimeout(publish, 300);
+    const heartbeat = window.setInterval(publish, 25_000);
+    return () => {
+      window.clearTimeout(debounce);
+      window.clearInterval(heartbeat);
+    };
+  }, [state.docId, state.title, mode, selectionText, activeProfile]);
+
+  useEffect(() => {
+    return () => {
+      void clearStudioFocus().catch(() => undefined);
+    };
+  }, []);
 
   const stagePromptInChat = async (prompt: string, statusNotice: string) => {
     const delivered = await host.composer.setDraft(activeSession ?? null, prompt);
@@ -75,7 +104,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
     host.notify({
       kind: 'info',
       title: 'Writing Studio',
-      message: 'Focus a chat pane alongside Writing Studio to send prompts to Noctowl.',
+      message: 'Focus a chat pane alongside Writing Studio to send prompts to your agent.',
     });
   };
 
@@ -83,9 +112,9 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
     const prompt = [
       `[Writing Studio document "${state.title}" (${state.docId})]`,
       instruction,
-      'Follow AIP/0.1: keep corrections and close rephrases faithful to my dictated ideas, and clearly separate any net-new additions.',
+      'Use `writing_studio_read` first to inspect exact block IDs, and apply edits through `writing_studio_insert` / `writing_studio_replace` under AIP/0.1.',
     ].join('\n\n');
-    void stagePromptInChat(prompt, 'Prompt drafted into Noctowl chat.');
+    void stagePromptInChat(prompt, 'Prompt drafted into chat.');
   };
 
   const handlePolishDictated = (transcript: string) => {
@@ -94,9 +123,9 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
       '',
       `"${transcript}"`,
       '',
-      'Fix grammar or light phrasing only where needed; any net-new transitions or expansions must stay separable for AIP/0.1 attribution.',
+      'Fix grammar or light phrasing only where needed; apply with `writing_studio_insert` or `writing_studio_replace` so net-new additions keep AIP/0.1 provenance.',
     ].join('\n');
-    void stagePromptInChat(prompt, 'Dictated passage staged in Noctowl chat.');
+    void stagePromptInChat(prompt, 'Dictated passage staged in chat.');
   };
 
   return (
@@ -139,6 +168,19 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
         </div>
 
         <div className="hws-header-actions">
+          {state.pendingApprovals.length > 0 && (
+            <button
+              type="button"
+              className="hws-btn"
+              style={{ borderColor: 'rgba(245, 158, 11, 0.55)', color: '#f59e0b' }}
+              title="Review pending agent approvals"
+              onClick={() => setAuditOpen(true)}
+            >
+              <ShieldIcon />
+              <span>{state.pendingApprovals.length} pending</span>
+            </button>
+          )}
+
           <button type="button" className="hws-btn" aria-label="Snapshots" title="Snapshots" onClick={() => setVersionsOpen(true)}>
             <HistoryIcon />
             <span className="hws-btn-label">Snapshots</span>
@@ -159,8 +201,8 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
               type="button"
               className="hws-btn hws-btn-icon"
               aria-pressed={railOpen}
-              aria-label="Toggle Noctowl & outline sidebar"
-              title="Toggle Noctowl & outline sidebar"
+              aria-label="Toggle agent & outline sidebar"
+              title="Toggle agent & outline sidebar"
               onClick={() => setRailOpen((v) => !v)}
             >
               <PanelRightIcon />
@@ -171,7 +213,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             <button
               type="button"
               className="hws-btn"
-              title="Open Writing Studio side-by-side with Noctowl chat"
+              title="Open Writing Studio side-by-side with agent chat"
               onClick={onOpenSplit}
             >
               <ColumnsIcon />
@@ -202,6 +244,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           onTitleChange={state.handleTitleChange}
           onChange={state.handleEditorChange}
           onOutlineChange={state.setOutline}
+          onSelectionChange={setSelectionText}
           onDictationRecorded={(t) => void state.handleDictationRecorded(t)}
           onPolishDictated={handlePolishDictated}
         />
@@ -213,10 +256,12 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             outline={state.outline}
             dictationCount={state.dictationCount}
             pendingApprovals={state.pendingApprovals}
+            handoffNotes={state.handoffNotes}
             context={state.context}
             backendOnline={state.backendOnline}
             onAgentAction={state.handleAgentAction}
             onResolveApproval={state.handleResolveApproval}
+            onAddHandoffNote={state.handleAddHandoffNote}
             onSelectHeading={(item) =>
               setFocusHeading({ id: item.id, text: item.text, seq: Date.now() })
             }

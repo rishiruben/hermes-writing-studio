@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useMemo, useState } from 'react';
 import { host, useValue } from '@hermes/plugin-sdk';
-import type { ActionResponse, HermesContextPayload, PendingApproval } from '../api/studio-api.ts';
+import type { ActionResponse, HandoffNote, HermesContextPayload, PendingApproval } from '../api/studio-api.ts';
 import type { OutlineItem } from '../shared/blocks.ts';
 import { ShieldIcon } from './Icons.tsx';
 
@@ -11,10 +11,12 @@ interface NoctowlRailProps {
   outline: OutlineItem[];
   dictationCount: number;
   pendingApprovals: PendingApproval[];
+  handoffNotes: HandoffNote[];
   context: HermesContextPayload | null;
   backendOnline: boolean;
   onAgentAction: (action: string, params: Record<string, unknown>) => Promise<ActionResponse>;
   onResolveApproval: (approvalId: string, status: 'approved' | 'rejected') => Promise<unknown>;
+  onAddHandoffNote: (note: string, kind?: 'brief' | 'handoff' | 'decision') => Promise<void>;
   onSelectHeading: (item: OutlineItem) => void;
   onSendToChat: (instruction: string) => void;
   onStatus: (msg: string) => void;
@@ -62,10 +64,12 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
   outline,
   dictationCount,
   pendingApprovals,
+  handoffNotes,
   context,
   backendOnline,
   onAgentAction,
   onResolveApproval,
+  onAddHandoffNote,
   onSelectHeading,
   onSendToChat,
   onStatus,
@@ -75,6 +79,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
 
   const [agentText, setAgentText] = useState('');
   const [targetBlockId, setTargetBlockId] = useState('');
+  const [noteInput, setNoteInput] = useState('');
   const [busy, setBusy] = useState(false);
 
   const sectionOptions = useMemo(() => buildSectionOptions(content), [content]);
@@ -104,8 +109,14 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
     }
   };
 
+  const submitHandoffNote = async () => {
+    if (!noteInput.trim() || !backendOnline) return;
+    await onAddHandoffNote(noteInput, 'brief');
+    setNoteInput('');
+  };
+
   return (
-    <aside aria-label="Noctowl workspace" className="hws-rail">
+    <aside aria-label="Agent workspace" className="hws-rail">
       {pendingApprovals.length > 0 && (
         <section className="hws-rail-section" aria-label="Pending approvals">
           <div className="hws-rail-heading">
@@ -145,7 +156,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
 
       <section className="hws-rail-section">
         <div className="hws-rail-heading">
-          <span>Noctowl</span>
+          <span>Active agent</span>
           <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.7rem', color: 'var(--hws-fg-subtle)' }}>
             {activeProfile || 'default'}
           </span>
@@ -171,7 +182,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
             type="button"
             className="hws-btn"
             style={{ justifyContent: 'flex-start' }}
-            onClick={() => onSendToChat('Outline the current draft and identify weak transitions.')}
+            onClick={() => onSendToChat('Review my current draft structure and suggest tighter transitions.')}
           >
             Review structure in chat
           </button>
@@ -179,7 +190,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
             type="button"
             className="hws-btn"
             style={{ justifyContent: 'flex-start' }}
-            onClick={() => onSendToChat('Draft the next paragraph matching my SOUL.md voice and memories.')}
+            onClick={() => onSendToChat('Continue the next paragraph matching my SOUL.md voice and memories.')}
           >
             Draft next paragraph in chat
           </button>
@@ -211,6 +222,54 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
             ))}
           </ul>
         )}
+      </section>
+
+      <section className="hws-rail-section">
+        <div className="hws-rail-heading">
+          <span>Shared handoff notes</span>
+          <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.7rem', color: 'var(--hws-fg-subtle)' }}>
+            {handoffNotes.length}
+          </span>
+        </div>
+        {handoffNotes.length > 0 && (
+          <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.35rem', marginBottom: '0.55rem' }}>
+            {handoffNotes.slice(-4).map((item) => (
+              <li key={item.id} className="hws-card" style={{ padding: '0.45rem 0.55rem', fontSize: '0.74rem' }}>
+                <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.68rem', color: 'var(--hws-fg-subtle)' }}>
+                  {item.author}:
+                </span>{' '}
+                <span style={{ color: 'var(--hws-fg-muted)' }}>{item.note}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div style={{ display: 'flex', gap: '0.35rem' }}>
+          <label htmlFor={`hws-handoff-note-${docId}`} className="hws-visually-hidden">
+            Pin editorial note for all agents
+          </label>
+          <input
+            id={`hws-handoff-note-${docId}`}
+            type="text"
+            className="hws-field"
+            value={noteInput}
+            onChange={(e) => setNoteInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void submitHandoffNote();
+              }
+            }}
+            placeholder="Pin brief for any agent..."
+          />
+          <button
+            type="button"
+            className="hws-btn"
+            aria-disabled={!noteInput.trim() || !backendOnline}
+            onClick={() => void submitHandoffNote()}
+          >
+            Pin
+          </button>
+        </div>
       </section>
 
       <section className="hws-rail-section">

@@ -88,10 +88,7 @@ def _resolve_hermes_home() -> Path:
 
 
 def _db_path() -> Path:
-    override = os.environ.get("HERMES_WRITING_STUDIO_DB")
-    if override:
-        return Path(override)
-    return _resolve_hermes_home() / "writing-studio" / "studio.db"
+    return _storage_mod.resolve_studio_db_path()
 
 
 def _runtime():
@@ -175,12 +172,55 @@ class TranscribeBody(BaseModel):
     mime_type: Optional[str] = None
 
 
+class FocusBody(BaseModel):
+    docId: str
+    title: str = ""
+    mode: str = "pane"
+    selectionText: str = ""
+    activeProfile: str = ""
+
+
+class HandoffNoteBody(BaseModel):
+    note: str
+    kind: str = "handoff"
+    author: str = "user"
+
+
 # --- Routes ---
 
 
 @router.get("/health")
 def get_health():
     return {"ok": True, "standard": "AIP/0.1", "version": "0.1.0"}
+
+
+@router.get("/focus")
+def get_focus():
+    storage, _, _ = _runtime()
+    return {"focus": storage.get_focus(max_age_seconds=90.0)}
+
+
+@router.post("/focus")
+def set_focus(payload: FocusBody):
+    doc_id = (payload.docId or "").strip()
+    if not doc_id:
+        raise HTTPException(status_code=400, detail="docId is required")
+    storage, _, _ = _runtime()
+    focus = storage.set_focus(
+        doc_id=doc_id,
+        title=payload.title,
+        mode=payload.mode,
+        selection_text=payload.selectionText,
+        active_profile=payload.activeProfile,
+    )
+    return {"ok": True, "focus": focus}
+
+
+@router.delete("/focus")
+def clear_focus():
+    storage, _, _ = _runtime()
+    storage.clear_focus()
+    return {"ok": True}
 
 
 @router.get("/context")
@@ -281,6 +321,7 @@ def get_document(doc_id: str):
         "outline": extract_outline(doc_node),
         "pendingApprovals": storage.get_pending_approvals(doc_id),
         "dictationCount": len(storage.get_dictation_texts(doc_id)),
+        "handoffNotes": storage.get_handoff_notes(doc_id, limit=12),
     }
 
 
@@ -351,6 +392,29 @@ def execute_agent_action(doc_id: str, payload: ActionBody):
     elif result.get("requires_approval"):
         _broadcast_event({"type": "approval_updated", "docId": doc_id, "approvalId": result.get("approvalId")})
     return result
+
+
+@router.get("/documents/{doc_id}/handoff")
+def list_handoff_notes(doc_id: str):
+    storage, _, _ = _runtime()
+    return {"notes": storage.get_handoff_notes(doc_id, limit=20)}
+
+
+@router.post("/documents/{doc_id}/handoff")
+def create_handoff_note(doc_id: str, payload: HandoffNoteBody):
+    note = (payload.note or "").strip()
+    if not note:
+        raise HTTPException(status_code=400, detail="note is required")
+    kind = payload.kind.strip().lower()
+    if kind not in ("brief", "handoff", "decision"):
+        kind = "handoff"
+    author = (payload.author or "user").strip() or "user"
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    entry = storage.add_handoff_note(doc_id, author=author, note=note, kind=kind)
+    storage.append_audit_log("doc.handoff", author, doc_id, "allowed", {"kind": kind, "noteId": entry["id"]})
+    _broadcast_event({"type": "handoff_updated", "docId": doc_id})
+    return {"ok": True, "entry": entry}
 
 
 @router.get("/documents/{doc_id}/approvals")
@@ -574,10 +638,37 @@ async def events_ws(ws: WebSocket):
         return
     await ws.accept()
     _WS_CLIENTS.add(ws)
+    stop = asyncio.Event()
+
+    async def _watch_external_changes() -> None:
+        storage, _, _ = _runtime()
+        last_fp = storage.get_sync_fingerprint()
+        while not stop.is_set():
+            await asyncio.sleep(1.0)
+            if stop.is_set():
+                break
+            try:
+                cur_fp = await asyncio.to_thread(storage.get_sync_fingerprint)
+            except Exception:
+                continue
+            if cur_fp != last_fp:
+                last_fp = cur_fp
+                try:
+                    await ws.send_text(json.dumps({"type": "sync", "fingerprint": cur_fp}))
+                except Exception:
+                    break
+
+    watcher = asyncio.create_task(_watch_external_changes())
     try:
         while True:
             await ws.receive_text()
     except WebSocketDisconnect:
         pass
     finally:
+        stop.set()
+        watcher.cancel()
+        try:
+            await watcher
+        except (asyncio.CancelledError, Exception):
+            pass
         _WS_CLIENTS.discard(ws)

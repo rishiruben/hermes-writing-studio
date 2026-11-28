@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
@@ -36,6 +36,7 @@ interface StudioEditorProps {
   onTitleChange: (title: string) => void;
   onChange: (content: Record<string, unknown>, stats: ProvenanceStats) => void;
   onOutlineChange: (outline: OutlineItem[]) => void;
+  onSelectionChange?: (selectedText: string) => void;
   onDictationRecorded: (transcript: string) => void;
   onPolishDictated: (transcript: string) => void;
 }
@@ -50,6 +51,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   onTitleChange,
   onChange,
   onOutlineChange,
+  onSelectionChange,
   onDictationRecorded,
   onPolishDictated,
 }) => {
@@ -58,6 +60,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const dictateSignal = useValue($dictateTrigger);
   const [provenanceLens, setProvenanceLens] = useState(false);
   const [lastDictated, setLastDictated] = useState('');
+  const selectionCbRef = useRef(onSelectionChange);
+  selectionCbRef.current = onSelectionChange;
 
   const editor = useEditor({
     extensions: [
@@ -80,6 +84,11 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       const nextStats = provenanceStats(ed.state.doc);
       onChange(json, nextStats);
       onOutlineChange(extractOutline(ed.state.doc));
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      const { from, to } = ed.state.selection;
+      const text = from < to ? ed.state.doc.textBetween(from, to, ' ').slice(0, 600) : '';
+      selectionCbRef.current?.(text);
     },
   });
 

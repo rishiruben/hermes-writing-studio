@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 import zipfile
 from pathlib import Path
@@ -277,14 +279,105 @@ class TestWritingStudioPluginApi(unittest.TestCase):
     def test_plugin_init_entrypoint(self) -> None:
         init_path = PLUGIN_DIR / "__init__.py"
         self.assertTrue(init_path.is_file())
-        spec = importlib.util.spec_from_file_location("test_ws_plugin_init", init_path)
+        pkg_name = "test_ws_plugin_pkg"
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(PLUGIN_DIR)]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+
+        spec = importlib.util.spec_from_file_location(f"{pkg_name}", init_path, submodule_search_locations=[str(PLUGIN_DIR)])
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
-        sys.modules["test_ws_plugin_init"] = mod
+        mod.__package__ = pkg_name
+        sys.modules[pkg_name] = mod
         spec.loader.exec_module(mod)
         register = getattr(mod, "register", None)
         self.assertTrue(callable(register))
         self.assertIsNone(register(None))
+
+        class _FakeCtx:
+            def __init__(self) -> None:
+                self.tools: list[str] = []
+                self.hooks: list[str] = []
+                self.skills: list[str] = []
+
+            def register_tool(self, *, name: str, **_kw) -> None:
+                self.tools.append(name)
+
+            def register_hook(self, hook_name: str, _cb) -> None:
+                self.hooks.append(hook_name)
+
+            def register_skill(self, *, name: str, **_kw) -> None:
+                self.skills.append(name)
+
+        fake = _FakeCtx()
+        register(fake)
+        self.assertIn("writing_studio_read", fake.tools)
+        self.assertIn("writing_studio_insert", fake.tools)
+        self.assertIn("writing_studio_add_handoff_note", fake.tools)
+        self.assertEqual(len(fake.tools), 7)
+        self.assertIn("pre_llm_call", fake.hooks)
+        self.assertIn("writing-studio", fake.skills)
+
+    def test_focus_handoff_and_cross_agent_switch_context(self) -> None:
+        from dashboard import agent_bridge
+
+        doc_id = "doc_switch"
+        self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "On Agent Memory"})
+        self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/dictation",
+            json={"transcript": "Shared document context replaces fragile single-bot history.", "source": "editor"},
+        )
+        focus_res = self.client.post(
+            "/api/plugins/writing-studio/focus",
+            json={
+                "docId": doc_id,
+                "title": "On Agent Memory",
+                "mode": "pane",
+                "selectionText": "Shared document context",
+                "activeProfile": "noctowl",
+            },
+        )
+        self.assertEqual(focus_res.status_code, 200)
+        self.assertEqual(self.client.get("/api/plugins/writing-studio/focus").json()["focus"]["doc_id"], doc_id)
+
+        storage, _, _ = self.api_mod._runtime()
+        fp_before = storage.get_sync_fingerprint()
+
+        # First agent (noctowl) inserts prose and leaves a handoff note
+        os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "noctowl")
+        insert_res = json.loads(
+            agent_bridge.handle_insert(
+                {
+                    "text": "Moreover, decoupled storage allows seamless handoffs across specialized personas.",
+                    "handoff_note": "Added opening transition; next pass should tighten conclusion.",
+                }
+            )
+        )
+        self.assertTrue(insert_res["ok"])
+        self.assertNotEqual(storage.get_sync_fingerprint(), fp_before)
+
+        # User switches chat midway to a second agent (alakazam) -> pre_llm_call injects live draft & Noctowl's note
+        os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "alakazam")
+        injected = agent_bridge.on_pre_llm_call(user_message="Continue this draft.")
+        self.assertIsNotNone(injected)
+        ctx_text = injected["context"]  # type: ignore[index]
+        self.assertIn("Current agent profile: alakazam", ctx_text)
+        self.assertIn("On Agent Memory", ctx_text)
+        self.assertIn('Selected passage in editor: "Shared document context"', ctx_text)
+        self.assertIn("Shared document context replaces fragile single-bot history.", ctx_text)
+        self.assertIn("[noctowl | handoff] Added opening transition", ctx_text)
+
+        # Tool read works for second agent with block IDs intact
+        read_res = json.loads(agent_bridge.handle_read({}))
+        self.assertTrue(read_res["ok"])
+        self.assertEqual(read_res["id"], doc_id)
+        self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
+
+        # Clear focus -> unrelated chats get zero injection
+        del_res = self.client.delete("/api/plugins/writing-studio/focus")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Unrelated chat"))
 
 
 if __name__ == "__main__":

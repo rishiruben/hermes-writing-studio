@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -24,6 +25,25 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def resolve_studio_db_path() -> Path:
+    """Resolve the shared cross-profile SQLite database path for Writing Studio."""
+    override = (os.environ.get("HERMES_WRITING_STUDIO_DB") or "").strip()
+    if override:
+        return Path(override)
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        root = Path(get_default_hermes_root())
+    except Exception:
+        hermes_home = (os.environ.get("HERMES_HOME") or "").strip()
+        if hermes_home:
+            candidate = Path(hermes_home).expanduser()
+            root = candidate.parent.parent if candidate.parent.name == "profiles" else candidate
+        else:
+            root = Path.home() / ".hermes"
+    return root / "writing-studio" / "studio.db"
+
+
 class StudioStorage:
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self.db_path = str(db_path)
@@ -32,6 +52,7 @@ class StudioStorage:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.execute("PRAGMA foreign_keys = ON")
         if self.db_path != ":memory:":
             self.conn.execute("PRAGMA journal_mode = WAL")
@@ -111,6 +132,29 @@ class StudioStorage:
                     created_at TEXT NOT NULL,
                     resolved_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS studio_focus (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT,
+                    title TEXT,
+                    mode TEXT,
+                    selection_text TEXT,
+                    active_profile TEXT,
+                    updated_at TEXT NOT NULL,
+                    updated_epoch REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS doc_handoff_notes (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    author TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    note TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (doc_id) REFERENCES documents (id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_handoff_doc ON doc_handoff_notes (doc_id, created_at);
                 """
             )
             self.conn.commit()
@@ -449,3 +493,133 @@ class StudioStorage:
                     "SELECT * FROM pending_approvals WHERE status = 'pending' ORDER BY created_at ASC"
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    # --- Live Active Focus ---
+
+    def set_focus(
+        self,
+        doc_id: str,
+        title: str = "",
+        mode: str = "pane",
+        selection_text: str = "",
+        active_profile: str = "",
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        epoch = time.time()
+        clean_sel = (selection_text or "")[:1200]
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO studio_focus
+                (id, doc_id, title, mode, selection_text, active_profile, updated_at, updated_epoch)
+                VALUES ('active', ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    doc_id = excluded.doc_id,
+                    title = excluded.title,
+                    mode = excluded.mode,
+                    selection_text = excluded.selection_text,
+                    active_profile = excluded.active_profile,
+                    updated_at = excluded.updated_at,
+                    updated_epoch = excluded.updated_epoch
+                """,
+                (doc_id, title, mode, clean_sel, active_profile, now, epoch),
+            )
+            self.conn.commit()
+        return {
+            "id": "active",
+            "doc_id": doc_id,
+            "title": title,
+            "mode": mode,
+            "selection_text": clean_sel,
+            "active_profile": active_profile,
+            "updated_at": now,
+            "updated_epoch": epoch,
+        }
+
+    def clear_focus(self) -> None:
+        with self._lock:
+            self.conn.execute("DELETE FROM studio_focus WHERE id = 'active'")
+            self.conn.commit()
+
+    def get_focus(self, max_age_seconds: float = 90.0) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM studio_focus WHERE id = 'active'").fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        if time.time() - float(data.get("updated_epoch") or 0.0) > max_age_seconds:
+            return None
+        return data
+
+    # --- Cross-Agent Document Handoff Notes ---
+
+    def add_handoff_note(
+        self,
+        doc_id: str,
+        author: str,
+        note: str,
+        kind: str = "handoff",
+    ) -> dict[str, Any]:
+        entry_id = f"note_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        clean_note = (note or "").strip()[:1500]
+        clean_kind = (kind or "handoff").strip() or "handoff"
+        clean_author = (author or "user").strip() or "user"
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO doc_handoff_notes (id, doc_id, author, kind, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (entry_id, doc_id, clean_author, clean_kind, clean_note, now),
+            )
+            self.conn.commit()
+        return {
+            "id": entry_id,
+            "doc_id": doc_id,
+            "author": clean_author,
+            "kind": clean_kind,
+            "note": clean_note,
+            "created_at": now,
+        }
+
+    def get_handoff_notes(self, doc_id: str, limit: int = 12) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM doc_handoff_notes WHERE doc_id = ? ORDER BY created_at DESC LIMIT ?",
+                (doc_id, limit),
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    # --- Sync Fingerprint (for out-of-process agent updates) ---
+
+    def get_sync_fingerprint(self) -> str:
+        with self._lock:
+            doc_row = self.conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS latest FROM documents"
+            ).fetchone()
+            audit_row = self.conn.execute(
+                "SELECT COALESCE(MAX(entry_index), 0) AS max_idx FROM audit_log"
+            ).fetchone()
+            appr_row = self.conn.execute(
+                "SELECT SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending, COUNT(*) AS total FROM pending_approvals"
+            ).fetchone()
+            note_row = self.conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(created_at), '') AS latest FROM doc_handoff_notes"
+            ).fetchone()
+            dic_row = self.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM dictation_corpus"
+            ).fetchone()
+        raw = "|".join(
+            [
+                str(doc_row["cnt"] if doc_row else 0),
+                str(doc_row["latest"] if doc_row else ""),
+                str(audit_row["max_idx"] if audit_row else 0),
+                str(appr_row["pending"] if appr_row and appr_row["pending"] is not None else 0),
+                str(appr_row["total"] if appr_row else 0),
+                str(note_row["cnt"] if note_row else 0),
+                str(note_row["latest"] if note_row else ""),
+                str(dic_row["cnt"] if dic_row else 0),
+            ]
+        )
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
