@@ -38,9 +38,11 @@ cpSync(join(root, 'dist', 'plugin.js'), join(desktopTarget, 'plugin.js'));
 
 if (existsSync(pluginTarget)) {
   rmSync(join(pluginTarget, 'dashboard'), { recursive: true, force: true });
+  rmSync(join(pluginTarget, 'skills'), { recursive: true, force: true });
 }
 mkdirSync(join(pluginTarget, 'dashboard'), { recursive: true });
 mkdirSync(join(pluginTarget, 'policy'), { recursive: true });
+mkdirSync(join(pluginTarget, 'skills'), { recursive: true });
 
 cpSync(join(root, 'plugin.yaml'), join(pluginTarget, 'plugin.yaml'));
 cpSync(join(root, '__init__.py'), join(pluginTarget, '__init__.py'));
@@ -49,25 +51,59 @@ cpSync(join(root, 'dashboard'), join(pluginTarget, 'dashboard'), {
   recursive: true,
   filter: (src) => !src.includes('__pycache__') && !src.endsWith('.pyc'),
 });
+cpSync(join(root, 'skills'), join(pluginTarget, 'skills'), { recursive: true });
+
+const profilesDir = join(hermesHome, 'profiles');
+if (existsSync(profilesDir)) {
+  try {
+    execFileSync(
+      'sh',
+      [
+        '-c',
+        'for p in "$1"/*; do [ -d "$p" ] || continue; name="$(basename "$p")"; case "$name" in .*|deleted) continue ;; esac; mkdir -p "$p/plugins"; ln -sfn "$2" "$p/plugins/writing-studio"; done',
+        'sh',
+        profilesDir,
+        pluginTarget,
+      ],
+      { stdio: 'inherit' }
+    );
+  } catch {
+    // Nonfatal if profile linking fails locally
+  }
+}
 
 if (sshTarget) {
   const remoteScript = [
     'set -e',
     'PLUGIN_DIR="$HOME/.hermes/plugins/writing-studio"',
-    'rm -rf "$PLUGIN_DIR/dashboard"',
-    'mkdir -p "$PLUGIN_DIR/dashboard" "$PLUGIN_DIR/policy"',
+    'rm -rf "$PLUGIN_DIR/dashboard" "$PLUGIN_DIR/skills"',
+    'rm -f "$PLUGIN_DIR"/._*',
+    'mkdir -p "$PLUGIN_DIR/dashboard" "$PLUGIN_DIR/policy" "$PLUGIN_DIR/skills"',
     'tar -xf - -C "$PLUGIN_DIR"',
-    'if command -v hermes >/dev/null 2>&1; then',
-    '  hermes plugins enable writing-studio || true',
-    'elif [ -x "$HOME/.local/bin/hermes" ]; then',
-    '  "$HOME/.local/bin/hermes" plugins enable writing-studio || true',
+    'find "$PLUGIN_DIR" -name "._*" -delete 2>/dev/null || true',
+    'HERMES_BIN="$(command -v hermes || true)"',
+    'if [ -z "$HERMES_BIN" ] && [ -x "$HOME/.local/bin/hermes" ]; then',
+    '  HERMES_BIN="$HOME/.local/bin/hermes"',
+    'fi',
+    'if [ -n "$HERMES_BIN" ]; then',
+    '  "$HERMES_BIN" plugins enable writing-studio || true',
+    '  if [ -d "$HOME/.hermes/profiles" ]; then',
+    '    for p in "$HOME/.hermes/profiles"/*; do',
+    '      [ -d "$p" ] || continue',
+    '      name="$(basename "$p")"',
+    '      case "$name" in .*|deleted) continue ;; esac',
+    '      mkdir -p "$p/plugins"',
+    '      ln -sfn "$PLUGIN_DIR" "$p/plugins/writing-studio"',
+    '      HERMES_HOME="$p" "$HERMES_BIN" plugins enable writing-studio >/dev/null 2>&1 && echo "  Enabled profile: $name" || true',
+    '    done',
+    '  fi',
     'fi',
   ].join('\n');
 
   const tarBuffer = execFileSync(
     'tar',
-    ['--exclude=__pycache__', '--exclude=*.pyc', '-cf', '-', 'plugin.yaml', '__init__.py', 'policy/boundary-policy.json', 'dashboard'],
-    { cwd: root }
+    ['--exclude=__pycache__', '--exclude=*.pyc', '--exclude=._*', '-cf', '-', 'plugin.yaml', '__init__.py', 'policy/boundary-policy.json', 'dashboard', 'skills'],
+    { cwd: root, env: { ...process.env, COPYFILE_DISABLE: '1' } }
   );
 
   execFileSync('ssh', [sshTarget, remoteScript], {

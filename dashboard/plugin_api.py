@@ -5,48 +5,65 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hmac
 import importlib.util
 import json
 import os
 import sys
-import tempfile
+import threading
+import types
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-import types
-
 _HERE = Path(__file__).resolve().parent
 _PKG_NAME = "writing_studio_backend"
-if _PKG_NAME not in sys.modules:
-    _pkg = types.ModuleType(_PKG_NAME)
-    _pkg.__path__ = [str(_HERE)]
-    _pkg.__package__ = _PKG_NAME
-    sys.modules[_PKG_NAME] = _pkg
+_INIT_LOCK = threading.RLock()
+
+with _INIT_LOCK:
+    _pkg = sys.modules.get(_PKG_NAME)
+    if _pkg is None:
+        _pkg = types.ModuleType(_PKG_NAME)
+        _pkg.__path__ = [str(_HERE)]
+        _pkg.__package__ = _PKG_NAME
+        _pkg._load_lock = threading.RLock()  # type: ignore[attr-defined]
+        _pkg = sys.modules.setdefault(_PKG_NAME, _pkg)
+    _LOAD_LOCK: threading.RLock = getattr(_pkg, "_load_lock", _INIT_LOCK)
 
 
 def _load_sibling(module_name: str):
     qualified = f"{_PKG_NAME}.{module_name}"
-    if qualified in sys.modules:
-        return sys.modules[qualified]
-    path = _HERE / f"{module_name}.py"
-    spec = importlib.util.spec_from_file_location(qualified, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load sibling module {path}")
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = _PKG_NAME
-    sys.modules[qualified] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    with _LOAD_LOCK:
+        existing = sys.modules.get(qualified)
+        if existing is not None and getattr(existing, "__ws_loaded__", False):
+            return existing
+        path = _HERE / f"{module_name}.py"
+        spec = importlib.util.spec_from_file_location(qualified, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load sibling module {path}")
+        mod = importlib.util.module_from_spec(spec)
+        mod.__package__ = _PKG_NAME
+        sys.modules[qualified] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(qualified, None)
+            raise
+        setattr(mod, "__ws_loaded__", True)
+        return mod
 
 
-_storage_mod = _load_sibling("storage")
-_aip_mod = _load_sibling("aip_classifier")
-_authority_mod = _load_sibling("authority")
-_exporter_mod = _load_sibling("exporter")
+with _LOAD_LOCK:
+    _storage_mod = _load_sibling("storage")
+    _aip_mod = _load_sibling("aip_classifier")
+    _authority_mod = _load_sibling("authority")
+    _exporter_mod = _load_sibling("exporter")
 
 StudioStorage = _storage_mod.StudioStorage
 DocumentAuthority = _authority_mod.DocumentAuthority
@@ -88,10 +105,7 @@ def _resolve_hermes_home() -> Path:
 
 
 def _db_path() -> Path:
-    override = os.environ.get("HERMES_WRITING_STUDIO_DB")
-    if override:
-        return Path(override)
-    return _resolve_hermes_home() / "writing-studio" / "studio.db"
+    return _storage_mod.resolve_studio_db_path()
 
 
 def _runtime():
@@ -124,12 +138,29 @@ def _broadcast_event(event: dict[str, Any]) -> None:
 
 
 def _ws_upgrade_authorized(ws: WebSocket) -> bool:
-    try:
-        from hermes_cli import web_server_chat as _ws
+    """Validate same-origin/loopback and optional app-level bearer token for WS upgrades."""
+    origin = (ws.headers.get("origin") or "").strip()
+    if origin:
+        try:
+            origin_host = (urlparse(origin).hostname or "").strip().lower()
+        except ValueError:
+            return False
+        req_host = (ws.headers.get("host") or "").split(":")[0].strip().lower()
+        loopback = {"localhost", "127.0.0.1", "::1"}
+        if origin_host and origin_host != req_host and origin_host not in loopback:
+            return False
 
-        return bool(_ws._ws_auth_ok(ws)) and bool(_ws._ws_request_is_allowed(ws))
-    except Exception:
-        return True
+    app = ws.scope.get("app")
+    app_state = getattr(app, "state", None)
+    if app_state is not None and getattr(app_state, "auth_required", False):
+        expected = str(getattr(app_state, "access_token", "") or os.environ.get("HERMES_DASHBOARD_TOKEN") or "").strip()
+        if expected:
+            auth_hdr = (ws.headers.get("authorization") or "").strip()
+            bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            token = bearer or (ws.query_params.get("token") or "").strip()
+            if not token or not hmac.compare_digest(token, expected):
+                return False
+    return True
 
 
 # --- Request models ---
@@ -175,12 +206,55 @@ class TranscribeBody(BaseModel):
     mime_type: Optional[str] = None
 
 
+class FocusBody(BaseModel):
+    docId: str
+    title: str = ""
+    mode: str = "pane"
+    selectionText: str = ""
+    activeProfile: str = ""
+
+
+class HandoffNoteBody(BaseModel):
+    note: str
+    kind: str = "handoff"
+    author: str = "user"
+
+
 # --- Routes ---
 
 
 @router.get("/health")
 def get_health():
     return {"ok": True, "standard": "AIP/0.1", "version": "0.1.0"}
+
+
+@router.get("/focus")
+def get_focus():
+    storage, _, _ = _runtime()
+    return {"focus": storage.get_focus(max_age_seconds=90.0)}
+
+
+@router.post("/focus")
+def set_focus(payload: FocusBody):
+    doc_id = (payload.docId or "").strip()
+    if not doc_id:
+        raise HTTPException(status_code=400, detail="docId is required")
+    storage, _, _ = _runtime()
+    focus = storage.set_focus(
+        doc_id=doc_id,
+        title=payload.title,
+        mode=payload.mode,
+        selection_text=payload.selectionText,
+        active_profile=payload.activeProfile,
+    )
+    return {"ok": True, "focus": focus}
+
+
+@router.delete("/focus")
+def clear_focus():
+    storage, _, _ = _runtime()
+    storage.clear_focus()
+    return {"ok": True}
 
 
 @router.get("/context")
@@ -281,6 +355,7 @@ def get_document(doc_id: str):
         "outline": extract_outline(doc_node),
         "pendingApprovals": storage.get_pending_approvals(doc_id),
         "dictationCount": len(storage.get_dictation_texts(doc_id)),
+        "handoffNotes": storage.get_handoff_notes(doc_id, limit=12),
     }
 
 
@@ -351,6 +426,29 @@ def execute_agent_action(doc_id: str, payload: ActionBody):
     elif result.get("requires_approval"):
         _broadcast_event({"type": "approval_updated", "docId": doc_id, "approvalId": result.get("approvalId")})
     return result
+
+
+@router.get("/documents/{doc_id}/handoff")
+def list_handoff_notes(doc_id: str):
+    storage, _, _ = _runtime()
+    return {"notes": storage.get_handoff_notes(doc_id, limit=20)}
+
+
+@router.post("/documents/{doc_id}/handoff")
+def create_handoff_note(doc_id: str, payload: HandoffNoteBody):
+    note = (payload.note or "").strip()
+    if not note:
+        raise HTTPException(status_code=400, detail="note is required")
+    kind = payload.kind.strip().lower()
+    if kind not in ("brief", "handoff", "decision"):
+        kind = "handoff"
+    author = (payload.author or "user").strip() or "user"
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    entry = storage.add_handoff_note(doc_id, author=author, note=note, kind=kind)
+    storage.append_audit_log("doc.handoff", author, doc_id, "allowed", {"kind": kind, "noteId": entry["id"]})
+    _broadcast_event({"type": "handoff_updated", "docId": doc_id})
+    return {"ok": True, "entry": entry}
 
 
 @router.get("/documents/{doc_id}/approvals")
@@ -535,35 +633,58 @@ async def transcribe_audio(payload: TranscribeBody):
         raise HTTPException(status_code=413, detail="Audio recording is too large")
 
     ext = _AUDIO_MIME_EXTENSIONS.get(mime_type, ".webm")
-    tmp_path = ""
-    try:
-        with tempfile.NamedTemporaryFile(prefix="hermes-ws-voice-", suffix=ext, delete=False) as tmp:
-            tmp.write(audio_bytes)
-            tmp_path = tmp.name
+    api_key = (os.environ.get("OPENAI_API_KEY") or os.environ.get("HERMES_VOICE_API_KEY") or "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Voice transcription requires OPENAI_API_KEY (or use browser Web Speech dictation).",
+        )
 
+    base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    model = (os.environ.get("HERMES_STT_MODEL") or "whisper-1").strip() or "whisper-1"
+
+    def _post_whisper() -> dict[str, Any]:
+        boundary = f"----HermesWritingStudio{uuid.uuid4().hex}"
+        crlf = b"\r\n"
+        body = (
+            b"--" + boundary.encode() + crlf
+            + f'Content-Disposition: form-data; name="model"{crlf.decode()}{crlf.decode()}{model}'.encode()
+            + crlf
+            + b"--" + boundary.encode() + crlf
+            + (
+                f'Content-Disposition: form-data; name="file"; filename="recording{ext}"{crlf.decode()}'
+                f"Content-Type: {mime_type or 'audio/webm'}{crlf.decode()}{crlf.decode()}"
+            ).encode()
+            + audio_bytes
+            + crlf
+            + b"--" + boundary.encode() + b"--" + crlf
+        )
+        req = urllib.request.Request(
+            f"{base_url}/audio/transcriptions",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
         try:
-            from tools.voice_mode import transcribe_recording
-        except ImportError as exc:
-            raise HTTPException(status_code=503, detail=f"Hermes voice STT unavailable: {exc}")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(f"STT HTTP {exc.code}: {detail}") from exc
 
-        result = await asyncio.to_thread(transcribe_recording, tmp_path)
-    finally:
-        if tmp_path:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+    try:
+        result = await asyncio.to_thread(_post_whisper)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    if not result.get("success"):
-        err = str(result.get("error") or "Transcription failed")
-        if "empty transcript" in err.lower():
-            return {"ok": True, "transcript": "", "provider": result.get("provider")}
-        raise HTTPException(status_code=400, detail=err)
-
+    transcript = str(result.get("text") or "").strip()
     return {
         "ok": True,
-        "transcript": str(result.get("transcript") or "").strip(),
-        "provider": result.get("provider"),
+        "transcript": transcript,
+        "provider": "openai-whisper",
     }
 
 
@@ -574,10 +695,37 @@ async def events_ws(ws: WebSocket):
         return
     await ws.accept()
     _WS_CLIENTS.add(ws)
+    stop = asyncio.Event()
+
+    async def _watch_external_changes() -> None:
+        storage, _, _ = _runtime()
+        last_fp = storage.get_sync_fingerprint()
+        while not stop.is_set():
+            await asyncio.sleep(1.0)
+            if stop.is_set():
+                break
+            try:
+                cur_fp = await asyncio.to_thread(storage.get_sync_fingerprint)
+            except Exception:
+                continue
+            if cur_fp != last_fp:
+                last_fp = cur_fp
+                try:
+                    await ws.send_text(json.dumps({"type": "sync", "fingerprint": cur_fp}))
+                except Exception:
+                    break
+
+    watcher = asyncio.create_task(_watch_external_changes())
     try:
         while True:
             await ws.receive_text()
     except WebSocketDisconnect:
         pass
     finally:
+        stop.set()
+        watcher.cancel()
+        try:
+            await watcher
+        except (asyncio.CancelledError, Exception):
+            pass
         _WS_CLIENTS.discard(ws)

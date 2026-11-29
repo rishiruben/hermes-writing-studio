@@ -161,8 +161,37 @@ export function CloseIcon({ className }: IconProps) {
 export function WandIcon({ className }: IconProps) {
   return (
     <svg {...svgProps(className)}>
-      <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72" />
+      <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.21 1.21 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72" />
       <path d="m14 7 3 3" />
+    </svg>
+  );
+}
+
+export function ColumnsIcon({ className }: IconProps) {
+  return (
+    <svg {...svgProps(className)}>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M12 3v18" />
+    </svg>
+  );
+}
+
+export function MaximizeIcon({ className }: IconProps) {
+  return (
+    <svg {...svgProps(className)}>
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="m21 3-7 7" />
+      <path d="m3 21 7-7" />
+    </svg>
+  );
+}
+
+export function PanelRightIcon({ className }: IconProps) {
+  return (
+    <svg {...svgProps(className)}>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M15 3v18" />
     </svg>
   );
 }

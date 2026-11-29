@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { atom, useValue } from '@hermes/plugin-sdk';
+import { atom, host, useValue } from '@hermes/plugin-sdk';
 import {
+  addHandoffNote,
   createDocument,
   deleteDocument,
   fetchDocument,
@@ -12,6 +13,7 @@ import {
   runAgentAction,
   saveDocument,
   type ActionResponse,
+  type HandoffNote,
   type HermesContextPayload,
   type PendingApproval,
   type StudioDocSummary,
@@ -24,9 +26,12 @@ export const $activeStats = atom<ProvenanceStats>({
   words: 0,
   aiWords: 0,
   humanWords: 0,
+  pastedWords: 0,
   chars: 0,
   aiChars: 0,
+  pastedChars: 0,
   aiPercent: 0,
+  pastedPercent: 0,
 });
 export const $docVersionTick = atom<number>(0);
 
@@ -69,6 +74,7 @@ export function useDocumentState() {
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [stats, setStats] = useState<ProvenanceStats>($activeStats.get());
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  const [handoffNotes, setHandoffNotes] = useState<HandoffNote[]>([]);
   const [dictationCount, setDictationCount] = useState(0);
   const [userEditedBlocks, setUserEditedBlocks] = useState<string[]>([]);
   const [context, setContext] = useState<HermesContextPayload | null>(null);
@@ -77,6 +83,8 @@ export function useDocumentState() {
   const [statusMessage, setStatusMessage] = useState('');
 
   const saveTimerRef = useRef<number | null>(null);
+  const savingRef = useRef(false);
+  const docSignatureRef = useRef('');
   const titleRef = useRef(title);
   titleRef.current = title;
   const contentRef = useRef(content);
@@ -106,50 +114,92 @@ export function useDocumentState() {
     }
   }, []);
 
-  const loadDoc = useCallback(async (id: string) => {
-    try {
-      const res = await fetchDocument(id);
-      setTitle(res.document.title);
-      setContent(res.document.content);
-      setStats(res.stats);
-      $activeStats.set(res.stats);
-      setOutline(res.outline);
-      setPendingApprovals(res.pendingApprovals ?? []);
-      setDictationCount(res.dictationCount ?? 0);
-      setUserEditedBlocks(res.document.userEditedBlocks ?? []);
-      setBackendOnline(true);
-    } catch {
-      setBackendOnline(false);
-      const local = readLocalDocs()[id];
-      if (local) {
-        setTitle(local.title);
-        setContent(local.content);
-        setDictationCount(local.dictations.length);
-      } else {
-        setTitle('Untitled Essay');
-        setContent(EMPTY_DOC);
-        setDictationCount(0);
-      }
+  const applyFetchedDoc = useCallback((res: Awaited<ReturnType<typeof fetchDocument>>) => {
+    const nextSig = JSON.stringify({
+      u: res.document.updated_at,
+      p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
+      h: (res.handoffNotes ?? []).map((n) => n.id),
+      d: res.dictationCount ?? 0,
+    });
+    if (nextSig === docSignatureRef.current) {
+      return;
     }
+    docSignatureRef.current = nextSig;
+    setTitle(res.document.title);
+    setContent(res.document.content);
+    setStats(res.stats);
+    $activeStats.set(res.stats);
+    setOutline(res.outline);
+    setPendingApprovals(res.pendingApprovals ?? []);
+    setHandoffNotes(res.handoffNotes ?? []);
+    setDictationCount(res.dictationCount ?? 0);
+    setUserEditedBlocks(res.document.userEditedBlocks ?? []);
   }, []);
+
+  const loadDoc = useCallback(
+    async (id: string, onlyIfChanged = false) => {
+      try {
+        const res = await fetchDocument(id);
+        if (onlyIfChanged && (saveTimerRef.current !== null || savingRef.current)) {
+          return;
+        }
+        applyFetchedDoc(res);
+        setBackendOnline(true);
+      } catch {
+        if (onlyIfChanged) return;
+        setBackendOnline(false);
+        const local = readLocalDocs()[id];
+        if (local) {
+          setTitle(local.title);
+          setContent(local.content);
+          setDictationCount(local.dictations.length);
+        } else {
+          setTitle('Untitled Essay');
+          setContent(EMPTY_DOC);
+          setDictationCount(0);
+        }
+        setHandoffNotes([]);
+      }
+    },
+    [applyFetchedDoc]
+  );
 
   useEffect(() => {
     void refreshListAndContext();
   }, [refreshListAndContext, syncTick]);
 
   useEffect(() => {
+    docSignatureRef.current = '';
     void loadDoc(docId);
   }, [docId, loadDoc, syncTick]);
 
+  // Background poll ensures out-of-process agent edits sync live across profiles
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (saveTimerRef.current !== null || savingRef.current) return;
+      void loadDoc(docId, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [docId, loadDoc]);
+
   const persistNow = useCallback(
     async (nextTitle: string, nextContent: Record<string, unknown>) => {
+      savingRef.current = true;
       setSaveState('saving');
       try {
         const res = await saveDocument(docId, nextTitle, nextContent);
+        docSignatureRef.current = JSON.stringify({
+          u: res.document.updated_at,
+          p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
+          h: (res.handoffNotes ?? handoffNotes).map((n) => n.id),
+          d: res.dictationCount ?? dictationCount,
+        });
         setStats(res.stats);
         $activeStats.set(res.stats);
         setOutline(res.outline);
         setPendingApprovals(res.pendingApprovals ?? []);
+        if (res.handoffNotes) setHandoffNotes(res.handoffNotes);
         setUserEditedBlocks(res.document.userEditedBlocks ?? []);
         setBackendOnline(true);
         setSaveState('saved');
@@ -174,9 +224,11 @@ export function useDocumentState() {
           dictations: readLocalDocs()[docId]?.dictations ?? [],
         });
         setSaveState('saved');
+      } finally {
+        savingRef.current = false;
       }
     },
-    [docId]
+    [dictationCount, docId, handoffNotes]
   );
 
   const scheduleSave = useCallback(
@@ -275,15 +327,18 @@ export function useDocumentState() {
 
   const handleAgentAction = useCallback(
     async (action: string, params: Record<string, unknown>): Promise<ActionResponse> => {
-      const res = await runAgentAction(docId, action, params, 'noctowl', []);
+      const agent = (host.state.profile.get() || '').trim() || 'noctowl';
+      const res = await runAgentAction(docId, action, params, agent, []);
       if (res.ok && res.data?.content) {
         setContent(res.data.content);
         if (res.data.stats) {
           setStats(res.data.stats);
           $activeStats.set(res.data.stats);
         }
+        docSignatureRef.current = '';
         await loadDoc(docId);
       } else if (res.requires_approval) {
+        docSignatureRef.current = '';
         await loadDoc(docId);
       }
       return res;
@@ -294,11 +349,23 @@ export function useDocumentState() {
   const handleResolveApproval = useCallback(
     async (approvalId: string, status: 'approved' | 'rejected') => {
       const res = await resolveApproval(approvalId, status);
+      docSignatureRef.current = '';
       await loadDoc(docId);
       setStatusMessage(status === 'approved' ? 'Agent change approved and applied.' : 'Agent change rejected.');
       return res;
     },
     [docId, loadDoc]
+  );
+
+  const handleAddHandoffNote = useCallback(
+    async (note: string, kind: 'brief' | 'handoff' | 'decision' = 'brief') => {
+      const trimmed = note.trim();
+      if (!trimmed) return;
+      const res = await addHandoffNote(docId, trimmed, kind, 'user');
+      setHandoffNotes((prev) => [...prev, res.entry]);
+      setStatusMessage('Pinned shared editorial note across agents.');
+    },
+    [docId]
   );
 
   useEffect(() => {
@@ -316,6 +383,7 @@ export function useDocumentState() {
     outline,
     stats,
     pendingApprovals,
+    handoffNotes,
     dictationCount,
     userEditedBlocks,
     context,
@@ -325,7 +393,10 @@ export function useDocumentState() {
     setStatusMessage,
     setOutline,
     refreshListAndContext,
-    reloadDoc: () => loadDoc(docId),
+    reloadDoc: () => {
+      docSignatureRef.current = '';
+      return loadDoc(docId);
+    },
     handleEditorChange,
     handleTitleChange,
     handleNewDocument,
@@ -333,5 +404,6 @@ export function useDocumentState() {
     handleDictationRecorded,
     handleAgentAction,
     handleResolveApproval,
+    handleAddHandoffNote,
   };
 }

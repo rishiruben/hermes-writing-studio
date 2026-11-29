@@ -32,6 +32,20 @@ test('close rephrase of dictated idea remains human-origin', () => {
   assert.equal(output[0].origin, 'rephrase');
 });
 
+test('voice-reframed dictated idea with shared core concepts remains human-origin', () => {
+  const corpus = new SentenceCorpus([
+    'Writing tools feel like chatboxes because every prompt resets your train of thought instead of editing the draft directly.',
+  ]);
+
+  const output = classifyText(
+    'Traditional AI writing tools act like isolated chatboxes, resetting your train of thought rather than editing the draft directly.',
+    corpus
+  );
+
+  assert.equal(output.length, 1);
+  assert.equal(output[0].origin, 'rephrase');
+});
+
 test('anti-laundering catches unmarked paste of ledgered AI sentences', () => {
   const ledger = new SentenceCorpus([
     'Autonomous telemetry loops synthesize latent narrative arcs across chapters.',

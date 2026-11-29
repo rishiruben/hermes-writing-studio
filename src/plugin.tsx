@@ -20,6 +20,12 @@ import { $activeDocId, $activeStats, bumpStudioSync } from './hooks/useDocumentS
 import studioCss from './styles/studio.css?inline';
 
 const STYLE_ELEMENT_ID = 'hermes-writing-studio-styles';
+const SPLIT_PANE_ID = 'writing-studio:canvas';
+
+function isStudioRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /^#\/writing-studio(?:[/?#]|$)/.test(window.location.hash);
+}
 
 function mountPluginStyles(): () => void {
   if (typeof document === 'undefined') return () => undefined;
@@ -53,13 +59,14 @@ function StatusbarProvenancePill() {
         padding: '0 0.45rem',
         border: 'none',
         background: 'transparent',
-        color: 'var(--ui-text-tertiary)',
+        color: 'var(--ui-text-secondary)',
         fontSize: '0.6875rem',
         cursor: 'pointer',
       }}
     >
       <span>{stats.words}w</span>
       <span>{stats.aiPercent}% AI</span>
+      {stats.pastedWords > 0 && <span>{stats.pastedPercent}% pasted</span>}
     </button>
   );
 }
@@ -82,10 +89,50 @@ const plugin: HermesPlugin = {
       })
     );
 
-    const openSplitPane = () => {
-      host.undismissPane?.('writing-studio:canvas');
-      host.revealPane?.('writing-studio:canvas');
+    let splitPaneDisposer: (() => void) | null = null;
+
+    const closeSplitPane = () => {
+      if (splitPaneDisposer) {
+        splitPaneDisposer();
+        splitPaneDisposer = null;
+      }
     };
+
+    const openFullPage = () => {
+      closeSplitPane();
+      host.navigate('/writing-studio');
+    };
+
+    const openSplitBesideChat = () => {
+      if (isStudioRoute()) {
+        host.navigate('/');
+      }
+      if (!splitPaneDisposer) {
+        splitPaneDisposer = ctx.register({
+          id: 'canvas',
+          area: PANES_AREA,
+          title: 'Writing Studio',
+          data: {
+            placement: 'main',
+            dock: { pane: 'workspace', pos: 'right' },
+            minWidth: '24rem',
+          },
+          render: () => <WritingStudioSurface mode="pane" onOpenFull={openFullPage} onOpenSplit={openSplitBesideChat} />,
+        });
+      }
+      host.undismissPane?.(SPLIT_PANE_ID);
+      host.revealPane?.(SPLIT_PANE_ID);
+    };
+
+    // Enforce mutual exclusivity: navigating to /writing-studio closes the split pane
+    const syncRouteExclusivity = () => {
+      if (isStudioRoute()) {
+        closeSplitPane();
+      }
+    };
+    ctx.onDispose(ctx.addEventListener(window, 'hashchange', syncRouteExclusivity));
+    ctx.onDispose(ctx.addEventListener(window, 'popstate', syncRouteExclusivity));
+    ctx.onDispose(closeSplitPane);
 
     const createNewDraft = () => {
       const id = `doc_${Date.now().toString(36)}`;
@@ -97,11 +144,15 @@ const plugin: HermesPlugin = {
         .catch(() => {
           $activeDocId.set(id);
         });
-      host.navigate('/writing-studio');
+      if (!splitPaneDisposer) {
+        openFullPage();
+      }
     };
 
     const toggleDictation = () => {
-      openSplitPane();
+      if (!splitPaneDisposer && !isStudioRoute()) {
+        openFullPage();
+      }
       triggerStudioDictation();
     };
 
@@ -110,7 +161,7 @@ const plugin: HermesPlugin = {
         id: 'page',
         area: ROUTES_AREA,
         data: { path: '/writing-studio' } satisfies RouteContribution,
-        render: () => <WritingStudioSurface mode="page" />,
+        render: () => <WritingStudioSurface mode="page" onOpenFull={openFullPage} onOpenSplit={openSplitBesideChat} />,
       },
       {
         id: 'nav',
@@ -121,18 +172,6 @@ const plugin: HermesPlugin = {
           label: 'Writing Studio',
           path: '/writing-studio',
         } satisfies SidebarNavContribution,
-      },
-      {
-        id: 'canvas',
-        area: PANES_AREA,
-        title: 'Writing Studio',
-        data: {
-          placement: 'main',
-          dock: { pane: 'workspace', pos: 'right' },
-          minWidth: '24rem',
-          defaultCollapsed: true,
-        },
-        render: () => <WritingStudioSurface mode="pane" />,
       },
       {
         id: 'status',
@@ -147,7 +186,7 @@ const plugin: HermesPlugin = {
           id: 'writing-studio.open',
           label: 'Open Writing Studio',
           keywords: ['writing', 'studio', 'editor', 'book', 'essay', 'aip'],
-          run: () => host.navigate('/writing-studio'),
+          run: openFullPage,
         } satisfies PaletteContribution,
       },
       {
@@ -155,9 +194,9 @@ const plugin: HermesPlugin = {
         area: PALETTE_AREA,
         data: {
           id: 'writing-studio.openPane',
-          label: 'Open Writing Studio split pane',
-          keywords: ['writing', 'split', 'pane', 'noctowl'],
-          run: openSplitPane,
+          label: 'Open Writing Studio beside chat',
+          keywords: ['writing', 'split', 'pane', 'noctowl', 'chat'],
+          run: openSplitBesideChat,
         } satisfies PaletteContribution,
       },
       {
@@ -190,7 +229,9 @@ const plugin: HermesPlugin = {
           label: 'Export document from Writing Studio',
           keywords: ['export', 'markdown', 'html', 'docx', 'aip'],
           run: () => {
-            host.navigate('/writing-studio');
+            if (!splitPaneDisposer) {
+              openFullPage();
+            }
             triggerExportDialog();
           },
         } satisfies PaletteContribution,

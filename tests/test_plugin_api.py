@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
+import threading
+import types
 import unittest
 import zipfile
 from pathlib import Path
@@ -159,16 +162,86 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         rebuilt_marks = put_data["document"]["content"]["content"][0]["content"][0].get("marks", [])
         self.assertTrue(any(m.get("type") == "aiProvenance" for m in rebuilt_marks))
 
-        # Preserve user edits: agent cannot overwrite a user-edited block
-        blocked = self.client.post(
+        # Agents CAN overwrite/reframe user-edited blocks (preserve_user_edits is False)
+        allowed = self.client.post(
             f"/api/plugins/writing-studio/documents/{doc_id}/actions",
             json={
                 "action": "doc.replace",
                 "params": {"targetBlockId": ai_block_id, "text": "Short replacement."},
             },
         )
-        self.assertFalse(blocked.json()["ok"])
-        self.assertTrue(blocked.json()["preserved"])
+        self.assertTrue(allowed.json()["ok"])
+
+    def test_voice_reframed_and_pasted_provenance(self) -> None:
+        doc_id = "doc_three_tier"
+        self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "Three Tier"})
+
+        # Record user dictation / human thought
+        dict_res = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/dictation",
+            json={
+                "transcript": "Writing tools feel like chatboxes because every prompt resets your train of thought instead of editing the draft directly.",
+                "source": "editor",
+            },
+        )
+        self.assertEqual(dict_res.status_code, 200)
+
+        doc_res = self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}").json()
+        blk_id = doc_res["document"]["content"]["content"][0]["attrs"]["id"]
+
+        # Agent reframes user's dictated idea in a different voice -> stays human-attributed & marked humanReframed
+        reframe = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/actions",
+            json={
+                "action": "doc.replace",
+                "params": {
+                    "targetBlockId": blk_id,
+                    "text": "Traditional AI writing tools act like isolated chatboxes, resetting your train of thought rather than editing the draft directly.",
+                },
+            },
+        )
+        self.assertTrue(reframe.json()["ok"])
+        after_reframe_res = self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}").json()
+        after_reframe = after_reframe_res["document"]
+        self.assertEqual(after_reframe_res["stats"]["aiWords"], 0)
+        self.assertGreater(after_reframe_res["stats"]["humanWords"], 0)
+        marks = after_reframe["content"]["content"][0]["content"][0].get("marks", [])
+        self.assertTrue(any(m.get("type") == "humanReframed" for m in marks))
+
+        # External copy-pasted text is flagged with pastedProvenance and excluded from humanWords
+        pasted_doc = {
+            "type": "doc",
+            "content": [
+                after_reframe["content"]["content"][0],
+                {
+                    "type": "paragraph",
+                    "attrs": {"id": "blk_pasted"},
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Copied external paragraph.",
+                            "marks": [{"type": "pastedProvenance", "attrs": {"ts": "2026-11-29T00:00:00Z", "chars": 26}}],
+                        }
+                    ],
+                },
+            ],
+        }
+        put_res = self.client.put(
+            f"/api/plugins/writing-studio/documents/{doc_id}",
+            json={"title": "Three Tier", "content": pasted_doc},
+        )
+        self.assertEqual(put_res.status_code, 200)
+        stats = put_res.json()["stats"]
+        self.assertEqual(stats["pastedWords"], 3)
+        self.assertGreater(stats["pastedPercent"], 0)
+
+        # Exports preserve pasted and reframed markers
+        md_exp = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/export",
+            json={"format": "markdown"},
+        ).json()
+        self.assertIn('data-human-reframed="true"', md_exp["content"])
+        self.assertIn('data-pasted="true"', md_exp["content"])
 
     def test_large_replace_approval_and_hash_chained_audit(self) -> None:
         doc_id = "doc_gate"
@@ -277,14 +350,155 @@ class TestWritingStudioPluginApi(unittest.TestCase):
     def test_plugin_init_entrypoint(self) -> None:
         init_path = PLUGIN_DIR / "__init__.py"
         self.assertTrue(init_path.is_file())
-        spec = importlib.util.spec_from_file_location("test_ws_plugin_init", init_path)
+        pkg_name = "test_ws_plugin_pkg"
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(PLUGIN_DIR)]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+
+        spec = importlib.util.spec_from_file_location(f"{pkg_name}", init_path, submodule_search_locations=[str(PLUGIN_DIR)])
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
-        sys.modules["test_ws_plugin_init"] = mod
+        mod.__package__ = pkg_name
+        sys.modules[pkg_name] = mod
         spec.loader.exec_module(mod)
         register = getattr(mod, "register", None)
         self.assertTrue(callable(register))
         self.assertIsNone(register(None))
+
+        class _FakeCtx:
+            def __init__(self) -> None:
+                self.tools: list[str] = []
+                self.hooks: list[str] = []
+                self.skills: list[str] = []
+
+            def register_tool(self, *, name: str, **_kw) -> None:
+                self.tools.append(name)
+
+            def register_hook(self, hook_name: str, _cb) -> None:
+                self.hooks.append(hook_name)
+
+            def register_skill(self, *, name: str, **_kw) -> None:
+                self.skills.append(name)
+
+        fake = _FakeCtx()
+        register(fake)
+        self.assertIn("writing_studio_read", fake.tools)
+        self.assertIn("writing_studio_insert", fake.tools)
+        self.assertIn("writing_studio_add_handoff_note", fake.tools)
+        self.assertEqual(len(fake.tools), 7)
+        self.assertIn("pre_llm_call", fake.hooks)
+        self.assertIn("writing-studio", fake.skills)
+
+    def test_focus_handoff_and_cross_agent_switch_context(self) -> None:
+        from dashboard import agent_bridge
+
+        doc_id = "doc_switch"
+        self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "On Agent Memory"})
+        self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/dictation",
+            json={"transcript": "Shared document context replaces fragile single-bot history.", "source": "editor"},
+        )
+        focus_res = self.client.post(
+            "/api/plugins/writing-studio/focus",
+            json={
+                "docId": doc_id,
+                "title": "On Agent Memory",
+                "mode": "pane",
+                "selectionText": "Shared document context",
+                "activeProfile": "noctowl",
+            },
+        )
+        self.assertEqual(focus_res.status_code, 200)
+        self.assertEqual(self.client.get("/api/plugins/writing-studio/focus").json()["focus"]["doc_id"], doc_id)
+
+        storage, _, _ = self.api_mod._runtime()
+        fp_before = storage.get_sync_fingerprint()
+
+        # First agent (noctowl) inserts prose and leaves a handoff note
+        os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "noctowl")
+        insert_res = json.loads(
+            agent_bridge.handle_insert(
+                {
+                    "text": "Moreover, decoupled storage allows seamless handoffs across specialized personas.",
+                    "handoff_note": "Added opening transition; next pass should tighten conclusion.",
+                }
+            )
+        )
+        self.assertTrue(insert_res["ok"])
+        self.assertNotIn("document", insert_res)
+        self.assertNotEqual(storage.get_sync_fingerprint(), fp_before)
+
+        # User switches chat midway to a second agent (alakazam) -> pre_llm_call injects live draft & Noctowl's note
+        os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "alakazam")
+        injected = agent_bridge.on_pre_llm_call(user_message="Continue this draft.")
+        self.assertIsNotNone(injected)
+        ctx_text = injected["context"]  # type: ignore[index]
+        self.assertIn("Current agent profile: alakazam", ctx_text)
+        self.assertIn("On Agent Memory", ctx_text)
+        self.assertIn('Selected passage in editor: "Shared document context"', ctx_text)
+        self.assertIn("Shared document context replaces fragile single-bot history.", ctx_text)
+        self.assertIn("[noctowl | handoff] Added opening transition", ctx_text)
+
+        # Tool read works for second agent with block IDs intact
+        read_res = json.loads(agent_bridge.handle_read({}))
+        self.assertTrue(read_res["ok"])
+        self.assertEqual(read_res["id"], doc_id)
+        self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
+
+        # Batch replace updates multiple blocks in one compact call without returning full document JSON
+        target_ids = [b["id"] for b in read_res["blocks"][:2]]
+        batch_res = json.loads(
+            agent_bridge.handle_replace(
+                {
+                    "edits": [
+                        {"target_block_id": target_ids[0], "text": "Shared document context replaces fragile single-bot history cleanly."},
+                        {"target_block_id": target_ids[1], "text": "Moreover, decoupled storage lets specialized personas hand off effortlessly."},
+                    ],
+                    "handoff_note": "Batch-tightened two paragraphs in one pass.",
+                }
+            )
+        )
+        self.assertTrue(batch_res["ok"])
+        self.assertEqual(batch_res["appliedCount"], 2)
+        self.assertNotIn("document", batch_res)
+
+        # Clear focus -> unrelated chats get zero injection
+        del_res = self.client.delete("/api/plugins/writing-studio/focus")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Unrelated chat"))
+
+    def test_concurrent_plugin_api_sibling_imports(self) -> None:
+        for name in list(sys.modules):
+            if name == "writing_studio_backend" or name.startswith("writing_studio_backend."):
+                sys.modules.pop(name, None)
+
+        barrier = threading.Barrier(8)
+        errors: list[Exception] = []
+        loaded: list[tuple[Any, Any]] = []
+        guard = threading.Lock()
+
+        def _worker(idx: int) -> None:
+            try:
+                spec = importlib.util.spec_from_file_location(f"test_ws_concurrent_{idx}", API_PATH)
+                assert spec and spec.loader
+                mod = importlib.util.module_from_spec(spec)
+                barrier.wait(timeout=5)
+                spec.loader.exec_module(mod)
+                with guard:
+                    loaded.append((mod.DocumentAuthority, mod.StudioStorage))
+            except Exception as exc:  # pragma: no cover - regression assertion
+                with guard:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(loaded), 8)
 
 
 if __name__ == "__main__":

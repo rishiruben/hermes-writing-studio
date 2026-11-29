@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape as xml_escape
 try:
     from authority import AIP_MARK, block_to_text, provenance_stats
 except ImportError:  # pragma: no cover
-    from .authority import AIP_MARK, block_to_text, provenance_stats
+    from .authority import AIP_MARK, PASTED_MARK, REFRAMED_MARK, block_to_text, provenance_stats
 
 
 def _slugify(title: str) -> str:
@@ -20,10 +20,12 @@ def _slugify(title: str) -> str:
     return slug or "document"
 
 
-def _marks_of(child: dict[str, Any]) -> tuple[bool, str, bool, bool, bool]:
+def _marks_of(child: dict[str, Any]) -> tuple[bool, str, bool, bool, bool, bool, bool]:
     marks = child.get("marks") or []
     is_ai = False
     agent = "agent"
+    is_reframed = False
+    is_pasted = False
     is_bold = False
     is_italic = False
     is_code = False
@@ -32,21 +34,30 @@ def _marks_of(child: dict[str, Any]) -> tuple[bool, str, bool, bool, bool]:
         if mtype == AIP_MARK:
             is_ai = True
             agent = str((m.get("attrs") or {}).get("agent") or "agent")
+        elif mtype == REFRAMED_MARK:
+            is_reframed = True
+        elif mtype == PASTED_MARK:
+            is_pasted = True
         elif mtype == "bold":
             is_bold = True
         elif mtype == "italic":
             is_italic = True
         elif mtype == "code":
             is_code = True
-    return is_ai, agent, is_bold, is_italic, is_code
+    return is_ai, agent, is_reframed, is_pasted, is_bold, is_italic, is_code
 
 
 def export_markdown(doc: dict[str, Any], title: str) -> dict[str, Any]:
     stats = provenance_stats(doc)
+    pasted_meta = (
+        f" | {stats.get('pastedWords', 0)} pasted ({stats.get('pastedPercent', 0)}%)"
+        if stats.get("pastedWords", 0) > 0
+        else ""
+    )
     lines = [
         f"# {title}",
         "",
-        f"<!-- AIP Metadata: {stats['words']} words | {stats['aiWords']} AI ({stats['aiPercent']}%) | Standard: AIP/0.1 -->",
+        f"<!-- AIP Metadata: {stats['words']} words | {stats['aiWords']} AI ({stats['aiPercent']}%){pasted_meta} | Standard: AIP/0.1 -->",
         "",
     ]
 
@@ -58,7 +69,7 @@ def export_markdown(doc: dict[str, Any], title: str) -> dict[str, Any]:
             for child in block.get("content") or []:
                 if child.get("type") != "text":
                     continue
-                is_ai, agent, is_bold, is_italic, is_code = _marks_of(child)
+                is_ai, agent, is_reframed, is_pasted, is_bold, is_italic, is_code = _marks_of(child)
                 text = child.get("text") or ""
                 if is_bold:
                     text = f"**{text}**"
@@ -69,6 +80,10 @@ def export_markdown(doc: dict[str, Any], title: str) -> dict[str, Any]:
                 if is_ai:
                     safe_agent = html.escape(agent, quote=True)
                     buf.append(f'<span data-ai="true" class="aip" data-ai-agent="{safe_agent}">{text}</span>')
+                elif is_pasted:
+                    buf.append(f'<span data-pasted="true" class="aip-pasted">{text}</span>')
+                elif is_reframed:
+                    buf.append(f'<span data-human-reframed="true" class="aip-reframed">{text}</span>')
                 else:
                     buf.append(text)
             lines.append(prefix + "".join(buf))
@@ -96,7 +111,7 @@ def export_html(doc: dict[str, Any], title: str) -> dict[str, Any]:
         for child in block.get("content") or []:
             if child.get("type") != "text":
                 continue
-            is_ai, agent, is_bold, is_italic, is_code = _marks_of(child)
+            is_ai, agent, is_reframed, is_pasted, is_bold, is_italic, is_code = _marks_of(child)
             inner = html.escape(child.get("text") or "")
             if is_bold:
                 inner = f"<strong>{inner}</strong>"
@@ -109,6 +124,16 @@ def export_html(doc: dict[str, Any], title: str) -> dict[str, Any]:
                 out.append(
                     f'<span data-ai="true" class="aip" data-ai-agent="{safe_agent}" '
                     f'title="AI-origin ({safe_agent})">{inner}<sup class="aip-badge">AI</sup></span>'
+                )
+            elif is_pasted:
+                out.append(
+                    f'<span data-pasted="true" class="aip-pasted" '
+                    f'title="Pasted from external source (unverified origin)">{inner}<sup class="aip-pasted-badge">PASTED</sup></span>'
+                )
+            elif is_reframed:
+                out.append(
+                    f'<span data-human-reframed="true" class="aip-reframed" '
+                    f'title="Human idea (voice reframed)">{inner}</span>'
                 )
             else:
                 out.append(inner)
@@ -141,6 +166,11 @@ def export_html(doc: dict[str, Any], title: str) -> dict[str, Any]:
         else:
             body_parts.append(f"<p>{render_inlines(block)}</p>")
 
+    pasted_pill = (
+        f'<span class="aip-pasted-pill">{stats.get("pastedPercent", 0)}% pasted ({stats.get("pastedWords", 0)} words)</span>'
+        if stats.get("pastedWords", 0) > 0
+        else ""
+    )
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -179,6 +209,39 @@ def export_html(doc: dict[str, Any], title: str) -> dict[str, Any]:
       letter-spacing: 0.5px;
       user-select: none;
     }}
+    .aip-reframed {{
+      border-bottom: 1.5px dotted #10b981;
+      border-radius: 2px;
+      padding: 1px 2px;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }}
+    .aip-pasted {{
+      background-color: rgba(245, 158, 11, 0.14);
+      border-bottom: 1.5px dashed #d97706;
+      border-radius: 3px;
+      padding: 1px 4px;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }}
+    .aip-pasted-badge {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.65rem;
+      font-weight: 700;
+      color: #b45309;
+      margin-left: 2px;
+      letter-spacing: 0.5px;
+      user-select: none;
+    }}
+    .aip-pasted-pill {{
+      background: #fef3c7;
+      color: #b45309;
+      padding: 3px 8px;
+      border-radius: 9999px;
+      font-weight: 600;
+      font-size: 0.75rem;
+      margin-left: 6px;
+    }}
     .aip-header {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #f8fafc;
@@ -205,7 +268,7 @@ def export_html(doc: dict[str, Any], title: str) -> dict[str, Any]:
 <body>
   <div class="aip-header">
     <div><strong>Document Provenance</strong> (AIP/0.1 Standard): {stats['words']} words total</div>
-    <div><span class="aip-pill">{stats['aiPercent']}% AI ({stats['aiWords']} words)</span></div>
+    <div><span class="aip-pill">{stats['aiPercent']}% AI ({stats['aiWords']} words)</span>{pasted_pill}</div>
   </div>
   <h1>{safe_title}</h1>
   {"".join(body_parts)}
@@ -220,8 +283,20 @@ def export_html(doc: dict[str, Any], title: str) -> dict[str, Any]:
     }
 
 
-def _docx_run(text: str, *, is_ai: bool = False, bold: bool = False, italic: bool = False) -> str:
-    rendered = f"{text} [AI]" if is_ai else text
+def _docx_run(
+    text: str,
+    *,
+    is_ai: bool = False,
+    is_pasted: bool = False,
+    bold: bool = False,
+    italic: bool = False,
+) -> str:
+    if is_ai:
+        rendered = f"{text} [AI]"
+    elif is_pasted:
+        rendered = f"{text} [PASTED]"
+    else:
+        rendered = text
     rpr_parts: list[str] = []
     if bold:
         rpr_parts.append("<w:b/>")
@@ -230,6 +305,9 @@ def _docx_run(text: str, *, is_ai: bool = False, bold: bool = False, italic: boo
     if is_ai:
         rpr_parts.append('<w:color w:val="3730A3"/>')
         rpr_parts.append('<w:shd w:val="clear" w:color="auto" w:fill="EEF2FF"/>')
+    elif is_pasted:
+        rpr_parts.append('<w:color w:val="B45309"/>')
+        rpr_parts.append('<w:shd w:val="clear" w:color="auto" w:fill="FEF3C7"/>')
     else:
         rpr_parts.append('<w:color w:val="1E293B"/>')
     rpr = f"<w:rPr>{''.join(rpr_parts)}</w:rPr>" if rpr_parts else ""
@@ -250,8 +328,16 @@ def export_docx(doc: dict[str, Any], title: str) -> dict[str, Any]:
         for child in block.get("content") or []:
             if child.get("type") != "text":
                 continue
-            is_ai, _agent, is_bold, is_italic, _is_code = _marks_of(child)
-            buf.append(_docx_run(child.get("text") or "", is_ai=is_ai, bold=is_bold, italic=is_italic))
+            is_ai, _agent, _is_reframed, is_pasted, is_bold, is_italic, _is_code = _marks_of(child)
+            buf.append(
+                _docx_run(
+                    child.get("text") or "",
+                    is_ai=is_ai,
+                    is_pasted=is_pasted,
+                    bold=is_bold,
+                    italic=is_italic,
+                )
+            )
         return "".join(buf)
 
     for block in doc.get("content") or []:

@@ -1,11 +1,13 @@
 import { getSchema, type AnyExtension } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
-import { AiProvenance, BlockId } from './aip.ts';
+import { AiProvenance, BlockId, HumanReframed, PastedProvenance } from './aip.ts';
 
 export function schemaExtensions(): AnyExtension[] {
   return [
     AiProvenance,
+    HumanReframed,
+    PastedProvenance,
     StarterKit.configure({
       link: { openOnClick: false, autolink: true },
     }),

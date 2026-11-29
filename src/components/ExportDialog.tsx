@@ -67,7 +67,14 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
         : null;
 
       try {
-        const res = await exportDocumentRemote(docId, format, savePath ?? undefined);
+        let res = await exportDocumentRemote(docId, format, savePath ?? undefined).catch(async (err) => {
+          // On remote SSH backends, local Mac savePath isn't writable on the Linux host;
+          // retry without outputPath so the backend streams the file bytes back to the client.
+          if (savePath) {
+            return exportDocumentRemote(docId, format);
+          }
+          throw err;
+        });
         if (res.path) {
           onExported(`Exported ${res.filename} to ${res.path}.`);
           if (os) void os.revealPath(res.path);

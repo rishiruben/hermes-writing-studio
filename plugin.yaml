@@ -4,9 +4,17 @@ kind: standalone
 version: 0.1.0
 author: rishiruben
 description: >
-  Long-form writing canvas for Hermes Desktop with live Noctowl collaboration,
-  real-time voice dictation corpus tracking, scoped agent authority, and
-  non-overridable AIP/0.1 AI Provenance formatting.
+  Long-form writing canvas for Hermes Desktop with live cross-profile agent
+  collaboration, real-time voice dictation corpus tracking, scoped agent
+  authority, and non-overridable AIP/0.1 AI Provenance formatting.
 requires_hermes: ">=0.21.6"
-provides_tools: []
-provides_hooks: []
+provides_tools:
+  - writing_studio_get_active
+  - writing_studio_list_documents
+  - writing_studio_read
+  - writing_studio_insert
+  - writing_studio_replace
+  - writing_studio_create_document
+  - writing_studio_add_handoff_note
+provides_hooks:
+  - pre_llm_call

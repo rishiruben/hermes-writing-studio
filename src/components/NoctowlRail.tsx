@@ -1,58 +1,88 @@
 import type React from 'react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { host, useValue } from '@hermes/plugin-sdk';
-import type { ActionResponse, HermesContextPayload, PendingApproval } from '../api/studio-api.ts';
+import type { ActionResponse, HandoffNote, HermesContextPayload, PendingApproval } from '../api/studio-api.ts';
 import type { OutlineItem } from '../shared/blocks.ts';
 import { ShieldIcon } from './Icons.tsx';
 
 interface NoctowlRailProps {
   docId: string;
-  title: string;
+  content: Record<string, unknown>;
   outline: OutlineItem[];
   dictationCount: number;
   pendingApprovals: PendingApproval[];
+  handoffNotes: HandoffNote[];
   context: HermesContextPayload | null;
   backendOnline: boolean;
   onAgentAction: (action: string, params: Record<string, unknown>) => Promise<ActionResponse>;
   onResolveApproval: (approvalId: string, status: 'approved' | 'rejected') => Promise<unknown>;
+  onAddHandoffNote: (note: string, kind?: 'brief' | 'handoff' | 'decision') => Promise<void>;
+  onSelectHeading: (item: OutlineItem) => void;
+  onSendToChat: (instruction: string) => void;
   onStatus: (msg: string) => void;
+}
+
+interface SectionOption {
+  id: string;
+  label: string;
+}
+
+function extractTextFromNode(node: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (typeof node.text === 'string') {
+    parts.push(node.text);
+  }
+  if (Array.isArray(node.content)) {
+    for (const child of node.content) {
+      if (child && typeof child === 'object') {
+        parts.push(extractTextFromNode(child as Record<string, unknown>));
+      }
+    }
+  }
+  return parts.join('');
+}
+
+function buildSectionOptions(content: Record<string, unknown>): SectionOption[] {
+  const blocks = Array.isArray(content?.content) ? content.content : [];
+  const options: SectionOption[] = [];
+  blocks.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const node = raw as Record<string, unknown>;
+    const attrs = (node.attrs && typeof node.attrs === 'object' ? node.attrs : {}) as Record<string, unknown>;
+    const id = typeof attrs.id === 'string' && attrs.id ? attrs.id : '';
+    if (!id) return;
+    const text = extractTextFromNode(node).replace(/\s+/g, ' ').trim();
+    const preview = text ? (text.length > 38 ? `${text.slice(0, 38)}...` : text) : `Empty ${String(node.type || 'block')} #${idx + 1}`;
+    options.push({ id, label: preview });
+  });
+  return options;
 }
 
 export const NoctowlRail: React.FC<NoctowlRailProps> = ({
   docId,
-  title,
+  content,
   outline,
   dictationCount,
   pendingApprovals,
+  handoffNotes,
   context,
   backendOnline,
   onAgentAction,
   onResolveApproval,
+  onAddHandoffNote,
+  onSelectHeading,
+  onSendToChat,
   onStatus,
 }) => {
   const activeProfile = useValue(host.state.profile);
   const activeModel = useValue(host.state.model);
-  const activeSession = useValue(host.state.focusedStoredSessionId);
 
   const [agentText, setAgentText] = useState('');
   const [targetBlockId, setTargetBlockId] = useState('');
+  const [noteInput, setNoteInput] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const sendToNoctowlChat = async (instruction: string) => {
-    const prompt = [
-      `[Writing Studio document "${title}" (${docId})]`,
-      instruction,
-      'Follow AIP/0.1: keep corrections and close rephrases faithful to my dictated ideas, and clearly separate any net-new additions.',
-    ].join('\n\n');
-
-    const delivered = await host.composer.setDraft(activeSession ?? null, prompt);
-    if (delivered) {
-      host.composer.focus(activeSession ?? null);
-      onStatus('Drafted prompt into Noctowl chat.');
-    } else {
-      host.notify({ kind: 'info', title: 'Writing Studio', message: 'Open a chat pane to send prompts to Noctowl.' });
-    }
-  };
+  const sectionOptions = useMemo(() => buildSectionOptions(content), [content]);
 
   const runScopedInsert = async (action: 'doc.insert' | 'doc.replace') => {
     if (!agentText.trim() || busy) return;
@@ -60,7 +90,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
     try {
       const res = await onAgentAction(action, {
         text: agentText.trim(),
-        ...(targetBlockId.trim() ? { targetBlockId: targetBlockId.trim() } : {}),
+        ...(targetBlockId ? { targetBlockId } : {}),
       });
       if (res.ok) {
         setAgentText('');
@@ -68,7 +98,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
       } else if (res.requires_approval) {
         onStatus('Large replacement queued for approval.');
       } else if (res.preserved) {
-        onStatus('Target block was edited by you and preserved.');
+        onStatus('Selected section was edited by you and preserved.');
       } else {
         onStatus(res.error || 'Action blocked by boundary policy.');
       }
@@ -79,8 +109,14 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
     }
   };
 
+  const submitHandoffNote = async () => {
+    if (!noteInput.trim() || !backendOnline) return;
+    await onAddHandoffNote(noteInput, 'brief');
+    setNoteInput('');
+  };
+
   return (
-    <aside aria-label="Noctowl workspace" className="hws-rail">
+    <aside aria-label="Agent workspace" className="hws-rail">
       {pendingApprovals.length > 0 && (
         <section className="hws-rail-section" aria-label="Pending approvals">
           <div className="hws-rail-heading">
@@ -120,7 +156,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
 
       <section className="hws-rail-section">
         <div className="hws-rail-heading">
-          <span>Noctowl context</span>
+          <span>Active agent</span>
           <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.7rem', color: 'var(--hws-fg-subtle)' }}>
             {activeProfile || 'default'}
           </span>
@@ -137,27 +173,26 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
           </div>
           <div style={{ color: 'var(--hws-fg-muted)' }}>
             Memories: <strong style={{ color: 'var(--hws-fg)' }}>{context?.memories.count ?? 0}</strong>
-          </div>
-          <div style={{ color: 'var(--hws-fg-muted)' }}>
-            Dictated ideas: <strong style={{ color: 'var(--hws-fg)' }}>{dictationCount}</strong>
+            <span aria-hidden="true"> &middot; </span>
+            Dictations: <strong style={{ color: 'var(--hws-fg)' }}>{dictationCount}</strong>
           </div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginTop: '0.6rem' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.65rem' }}>
           <button
             type="button"
             className="hws-btn"
             style={{ justifyContent: 'flex-start' }}
-            onClick={() => void sendToNoctowlChat('Outline the current draft and identify weak transitions.')}
+            onClick={() => onSendToChat('Review my current draft structure and suggest tighter transitions.')}
           >
-            Ask Noctowl for structure review
+            Review structure in chat
           </button>
           <button
             type="button"
             className="hws-btn"
             style={{ justifyContent: 'flex-start' }}
-            onClick={() => void sendToNoctowlChat('Draft the next paragraph matching my SOUL.md voice and memories.')}
+            onClick={() => onSendToChat('Continue the next paragraph matching my SOUL.md voice and memories.')}
           >
-            Send draft prompt to chat
+            Draft next paragraph in chat
           </button>
         </div>
       </section>
@@ -172,20 +207,17 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
         {outline.length === 0 ? (
           <p style={{ fontSize: '0.75rem', color: 'var(--hws-fg-subtle)' }}>Add headings to build an outline.</p>
         ) : (
-          <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+          <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
             {outline.map((item, idx) => (
-              <li
-                key={`${item.id ?? idx}-${item.text}`}
-                style={{
-                  fontSize: '0.76rem',
-                  color: 'var(--hws-fg-muted)',
-                  paddingLeft: `${Math.max(0, item.level - 1) * 0.65}rem`,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {item.text || 'Untitled heading'}
+              <li key={`${item.id ?? idx}-${item.text}`}>
+                <button
+                  type="button"
+                  className="hws-outline-item"
+                  style={{ paddingLeft: `${0.35 + Math.max(0, item.level - 1) * 0.65}rem` }}
+                  onClick={() => onSelectHeading(item)}
+                >
+                  {item.text || 'Untitled heading'}
+                </button>
               </li>
             ))}
           </ul>
@@ -194,55 +226,110 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
 
       <section className="hws-rail-section">
         <div className="hws-rail-heading">
-          <span>Scoped agent edit</span>
-          <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.68rem', color: 'var(--hws-fg-subtle)' }}>
-            AIP/0.1
+          <span>Shared handoff notes</span>
+          <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.7rem', color: 'var(--hws-fg-subtle)' }}>
+            {handoffNotes.length}
           </span>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-          <label htmlFor={`hws-agent-text-${docId}`} className="hws-visually-hidden">
-            Agent text payload
-          </label>
-          <textarea
-            id={`hws-agent-text-${docId}`}
-            rows={3}
-            className="hws-field"
-            value={agentText}
-            onChange={(e) => setAgentText(e.target.value)}
-            placeholder="Paste or stage agent prose to classify and insert..."
-          />
-          <label htmlFor={`hws-target-blk-${docId}`} className="hws-visually-hidden">
-            Target block ID (optional)
+        {handoffNotes.length > 0 && (
+          <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.35rem', marginBottom: '0.55rem' }}>
+            {handoffNotes.slice(-4).map((item) => (
+              <li key={item.id} className="hws-card" style={{ padding: '0.45rem 0.55rem', fontSize: '0.74rem' }}>
+                <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.68rem', color: 'var(--hws-fg-subtle)' }}>
+                  {item.author}:
+                </span>{' '}
+                <span style={{ color: 'var(--hws-fg-muted)' }}>{item.note}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div style={{ display: 'flex', gap: '0.35rem' }}>
+          <label htmlFor={`hws-handoff-note-${docId}`} className="hws-visually-hidden">
+            Pin editorial note for all agents
           </label>
           <input
-            id={`hws-target-blk-${docId}`}
+            id={`hws-handoff-note-${docId}`}
             type="text"
             className="hws-field"
-            value={targetBlockId}
-            onChange={(e) => setTargetBlockId(e.target.value)}
-            placeholder="Target block ID (optional)"
+            value={noteInput}
+            onChange={(e) => setNoteInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void submitHandoffNote();
+              }
+            }}
+            placeholder="Pin brief for any agent..."
           />
-          <div style={{ display: 'flex', gap: '0.4rem' }}>
-            <button
-              type="button"
-              className="hws-btn hws-btn-primary"
-              style={{ flex: 1 }}
-              aria-disabled={!agentText.trim() || busy || !backendOnline}
-              onClick={() => void runScopedInsert('doc.insert')}
-            >
-              Insert
-            </button>
-            <button
-              type="button"
-              className="hws-btn"
-              style={{ flex: 1 }}
-              aria-disabled={!agentText.trim() || busy || !backendOnline}
-              onClick={() => void runScopedInsert('doc.replace')}
-            >
-              Replace
-            </button>
-          </div>
+          <button
+            type="button"
+            className="hws-btn"
+            aria-disabled={!noteInput.trim() || !backendOnline}
+            onClick={() => void submitHandoffNote()}
+          >
+            Pin
+          </button>
         </div>
+      </section>
+
+      <section className="hws-rail-section">
+        <details className="hws-disclosure">
+          <summary className="hws-disclosure-summary">
+            <span>Insert AI text</span>
+            <span style={{ fontFamily: 'var(--hws-font-mono)', fontSize: '0.68rem', color: 'var(--hws-fg-subtle)' }}>
+              AIP/0.1
+            </span>
+          </summary>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginTop: '0.6rem' }}>
+            <label htmlFor={`hws-agent-text-${docId}`} className="hws-visually-hidden">
+              AI prose payload
+            </label>
+            <textarea
+              id={`hws-agent-text-${docId}`}
+              rows={3}
+              className="hws-field"
+              value={agentText}
+              onChange={(e) => setAgentText(e.target.value)}
+              placeholder="Paste AI prose to classify against your dictations and insert..."
+            />
+            <label htmlFor={`hws-target-blk-${docId}`} className="hws-visually-hidden">
+              Target section
+            </label>
+            <select
+              id={`hws-target-blk-${docId}`}
+              className="hws-field"
+              value={targetBlockId}
+              onChange={(e) => setTargetBlockId(e.target.value)}
+            >
+              <option value="">Append to end</option>
+              {sectionOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <div style={{ display: 'flex', gap: '0.4rem' }}>
+              <button
+                type="button"
+                className="hws-btn hws-btn-primary"
+                style={{ flex: 1 }}
+                aria-disabled={!agentText.trim() || busy || !backendOnline}
+                onClick={() => void runScopedInsert('doc.insert')}
+              >
+                Insert
+              </button>
+              <button
+                type="button"
+                className="hws-btn"
+                style={{ flex: 1 }}
+                aria-disabled={!agentText.trim() || busy || !backendOnline}
+                onClick={() => void runScopedInsert('doc.replace')}
+              >
+                Replace
+              </button>
+            </div>
+          </div>
+        </details>
       </section>
     </aside>
   );
