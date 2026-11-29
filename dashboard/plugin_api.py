@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hmac
 import importlib.util
 import json
 import os
 import sys
-import tempfile
 import threading
 import types
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -135,12 +138,29 @@ def _broadcast_event(event: dict[str, Any]) -> None:
 
 
 def _ws_upgrade_authorized(ws: WebSocket) -> bool:
-    try:
-        from hermes_cli import web_server_chat as _ws
+    """Validate same-origin/loopback and optional app-level bearer token for WS upgrades."""
+    origin = (ws.headers.get("origin") or "").strip()
+    if origin:
+        try:
+            origin_host = (urlparse(origin).hostname or "").strip().lower()
+        except ValueError:
+            return False
+        req_host = (ws.headers.get("host") or "").split(":")[0].strip().lower()
+        loopback = {"localhost", "127.0.0.1", "::1"}
+        if origin_host and origin_host != req_host and origin_host not in loopback:
+            return False
 
-        return bool(_ws._ws_auth_ok(ws)) and bool(_ws._ws_request_is_allowed(ws))
-    except Exception:
-        return True
+    app = ws.scope.get("app")
+    app_state = getattr(app, "state", None)
+    if app_state is not None and getattr(app_state, "auth_required", False):
+        expected = str(getattr(app_state, "access_token", "") or os.environ.get("HERMES_DASHBOARD_TOKEN") or "").strip()
+        if expected:
+            auth_hdr = (ws.headers.get("authorization") or "").strip()
+            bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            token = bearer or (ws.query_params.get("token") or "").strip()
+            if not token or not hmac.compare_digest(token, expected):
+                return False
+    return True
 
 
 # --- Request models ---
@@ -613,35 +633,58 @@ async def transcribe_audio(payload: TranscribeBody):
         raise HTTPException(status_code=413, detail="Audio recording is too large")
 
     ext = _AUDIO_MIME_EXTENSIONS.get(mime_type, ".webm")
-    tmp_path = ""
-    try:
-        with tempfile.NamedTemporaryFile(prefix="hermes-ws-voice-", suffix=ext, delete=False) as tmp:
-            tmp.write(audio_bytes)
-            tmp_path = tmp.name
+    api_key = (os.environ.get("OPENAI_API_KEY") or os.environ.get("HERMES_VOICE_API_KEY") or "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Voice transcription requires OPENAI_API_KEY (or use browser Web Speech dictation).",
+        )
 
+    base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    model = (os.environ.get("HERMES_STT_MODEL") or "whisper-1").strip() or "whisper-1"
+
+    def _post_whisper() -> dict[str, Any]:
+        boundary = f"----HermesWritingStudio{uuid.uuid4().hex}"
+        crlf = b"\r\n"
+        body = (
+            b"--" + boundary.encode() + crlf
+            + f'Content-Disposition: form-data; name="model"{crlf.decode()}{crlf.decode()}{model}'.encode()
+            + crlf
+            + b"--" + boundary.encode() + crlf
+            + (
+                f'Content-Disposition: form-data; name="file"; filename="recording{ext}"{crlf.decode()}'
+                f"Content-Type: {mime_type or 'audio/webm'}{crlf.decode()}{crlf.decode()}"
+            ).encode()
+            + audio_bytes
+            + crlf
+            + b"--" + boundary.encode() + b"--" + crlf
+        )
+        req = urllib.request.Request(
+            f"{base_url}/audio/transcriptions",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
         try:
-            from tools.voice_mode import transcribe_recording
-        except ImportError as exc:
-            raise HTTPException(status_code=503, detail=f"Hermes voice STT unavailable: {exc}")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(f"STT HTTP {exc.code}: {detail}") from exc
 
-        result = await asyncio.to_thread(transcribe_recording, tmp_path)
-    finally:
-        if tmp_path:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+    try:
+        result = await asyncio.to_thread(_post_whisper)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    if not result.get("success"):
-        err = str(result.get("error") or "Transcription failed")
-        if "empty transcript" in err.lower():
-            return {"ok": True, "transcript": "", "provider": result.get("provider")}
-        raise HTTPException(status_code=400, detail=err)
-
+    transcript = str(result.get("text") or "").strip()
     return {
         "ok": True,
-        "transcript": str(result.get("transcript") or "").strip(),
-        "provider": result.get("provider"),
+        "transcript": transcript,
+        "provider": "openai-whisper",
     }
 
 

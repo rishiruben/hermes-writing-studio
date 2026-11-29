@@ -29,14 +29,9 @@ _MAX_CONTEXT_CHARS = 2400
 
 def active_agent_name() -> str:
     """Resolve the active Hermes profile/agent name for attribution."""
-    try:
-        from hermes_cli.profiles import get_active_profile_name
-
-        name = (get_active_profile_name() or "").strip()
-        if name:
-            return name
-    except Exception:
-        pass
+    profile_env = (os.environ.get("HERMES_PROFILE") or "").strip()
+    if profile_env:
+        return profile_env
     hermes_home = (os.environ.get("HERMES_HOME") or "").strip()
     if hermes_home:
         p = Path(hermes_home).expanduser()
