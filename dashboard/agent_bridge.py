@@ -100,10 +100,11 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             audits = storage.get_audit_entries(doc_id, limit=5)
 
             agent_name = active_agent_name()
+            pasted_part = f", {stats.get('pastedWords', 0)} pasted ({stats.get('pastedPercent', 0)}%)" if stats.get("pastedWords") else ""
             lines: list[str] = [
                 "<writing_studio_live_context>",
                 f"Active user workspace: Writing Studio ({focus.get('mode') or 'pane'} view) | Current agent profile: {agent_name}",
-                f"Active document: id={doc_id!r} title={row['title']!r} | {stats['words']} words ({stats['humanWords']} human, {stats['aiWords']} AI, {stats['aiPercent']}% AI)",
+                f"Active document: id={doc_id!r} title={row['title']!r} | {stats['words']} words ({stats['humanWords']} human, {stats['aiWords']} AI {stats['aiPercent']}%{pasted_part})",
             ]
 
             if pending:
@@ -400,10 +401,10 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
     ),
     (
         "writing_studio_replace",
-        "Replace a specific block in Writing Studio while respecting preserve_user_edits, AIP/0.1 marks, and >800-char approval gating.",
+        "Replace or reframe a specific block in Writing Studio (including user-typed/dictated blocks) while preserving human attribution on reframed ideas and gating replacements >800 chars.",
         {
             "name": "writing_studio_replace",
-            "description": "Replace an existing block by target_block_id in Writing Studio. Preserves manual human edits and queues replacements >800 chars for approval.",
+            "description": "Replace or reframe an existing block by target_block_id in Writing Studio. Keeps human attribution when core concepts match the user's dictated/typed ideas, stamps net-new prose with AIP/0.1, and queues replacements >800 chars for approval.",
             "parameters": {
                 "type": "object",
                 "properties": {

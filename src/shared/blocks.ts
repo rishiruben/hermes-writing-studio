@@ -1,6 +1,6 @@
 /** Pure ProseMirror helpers shared by the editor, provenance stats, and client exports. */
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { AIP_MARK } from './aip.ts';
+import { AIP_MARK, PASTED_MARK } from './aip.ts';
 
 export const OBJ = '\uFFFC';
 
@@ -17,6 +17,15 @@ export function aiMask(block: PMNode): boolean[] {
   block.forEach((child) => {
     const isAi = child.marks.some((m) => m.type.name === AIP_MARK);
     for (let i = 0; i < child.nodeSize; i++) mask.push(isAi);
+  });
+  return mask;
+}
+
+export function nonHumanMask(block: PMNode): boolean[] {
+  const mask: boolean[] = [];
+  block.forEach((child) => {
+    const isNonHuman = child.marks.some((m) => m.type.name === AIP_MARK || m.type.name === PASTED_MARK);
+    for (let i = 0; i < child.nodeSize; i++) mask.push(isNonHuman);
   });
   return mask;
 }
@@ -56,7 +65,7 @@ export function textblocksIn(node: PMNode, basePos: number): TextblockRef[] {
 
 export function humanRuns(block: PMNode): string[] {
   const s = inlineString(block);
-  const mask = aiMask(block);
+  const mask = nonHumanMask(block);
   const runs: string[] = [];
   let cur = '';
   for (let i = 0; i < s.length; i++) {
@@ -157,9 +166,12 @@ export interface ProvenanceStats {
   words: number;
   aiWords: number;
   humanWords: number;
+  pastedWords: number;
   chars: number;
   aiChars: number;
+  pastedChars: number;
   aiPercent: number;
+  pastedPercent: number;
 }
 
 const wordCount = (s: string) => (s.match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) ?? []).length;
@@ -167,11 +179,35 @@ const wordCount = (s: string) => (s.match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) 
 export function provenanceStats(doc: PMNode): ProvenanceStats {
   let aiWords = 0;
   let humanWords = 0;
+  let pastedWords = 0;
   let chars = 0;
   let aiChars = 0;
+  let pastedChars = 0;
   for (const tb of textblocksIn(doc, -1)) {
+    const s = inlineString(tb.node);
     const ai = aiRuns(tb.node);
     const hu = humanRuns(tb.node);
+    const pastedMask: boolean[] = [];
+    tb.node.forEach((child) => {
+      const isAi = child.marks.some((m) => m.type.name === AIP_MARK);
+      const isPasted = !isAi && child.marks.some((m) => m.type.name === PASTED_MARK);
+      for (let i = 0; i < child.nodeSize; i++) pastedMask.push(isPasted);
+    });
+    let curPasted = '';
+    for (let i = 0; i < s.length; i++) {
+      if (pastedMask[i]) curPasted += s[i] === OBJ ? ' ' : s[i];
+      else if (curPasted.trim()) {
+        pastedWords += wordCount(curPasted);
+        pastedChars += curPasted.trim().length;
+        curPasted = '';
+      } else {
+        curPasted = '';
+      }
+    }
+    if (curPasted.trim()) {
+      pastedWords += wordCount(curPasted);
+      pastedChars += curPasted.trim().length;
+    }
     for (const r of ai) {
       aiWords += wordCount(r);
       aiChars += r.length;
@@ -179,8 +215,18 @@ export function provenanceStats(doc: PMNode): ProvenanceStats {
     for (const r of hu) humanWords += wordCount(r);
     chars += tb.node.textContent.length;
   }
-  const words = aiWords + humanWords;
-  return { words, aiWords, humanWords, chars, aiChars, aiPercent: words ? Math.round((aiWords / words) * 1000) / 10 : 0 };
+  const words = aiWords + humanWords + pastedWords;
+  return {
+    words,
+    aiWords,
+    humanWords,
+    pastedWords,
+    chars,
+    aiChars,
+    pastedChars,
+    aiPercent: words ? Math.round((aiWords / words) * 1000) / 10 : 0,
+    pastedPercent: words ? Math.round((pastedWords / words) * 1000) / 10 : 0,
+  };
 }
 
 export function fnv1a(s: string): string {

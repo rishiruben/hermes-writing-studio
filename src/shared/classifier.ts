@@ -13,8 +13,8 @@ export interface Thresholds {
 
 export const DEFAULT_THRESHOLDS: Thresholds = {
   correctionCharSim: 0.8,
-  rephrasePrecision: 0.7,
-  rephraseMaxNovel: 3,
+  rephrasePrecision: 0.45,
+  rephraseMaxNovel: 8,
 };
 
 export interface Span {
@@ -189,12 +189,21 @@ export function classifySentence(span: Span, corpus: SentenceCorpus, th: Thresho
   }
 
   const union = new Set<string>();
-  for (const c of cands.slice(0, 3)) for (const w of c.content) union.add(w);
+  let bestRecall = 0;
+  for (const c of cands.slice(0, 3)) {
+    for (const w of c.content) union.add(w);
+    if (c.content.size > 0) {
+      let matched = 0;
+      for (const w of c.content) if (content.has(w)) matched++;
+      bestRecall = Math.max(bestRecall, matched / c.content.size);
+    }
+  }
   let overlap = 0;
   for (const w of content) if (union.has(w)) overlap++;
   const precision = overlap / content.size;
   const novel = content.size - overlap;
-  const origin: Origin = precision >= th.rephrasePrecision && novel <= th.rephraseMaxNovel ? 'rephrase' : 'ai';
+  const isRephrase = (precision >= th.rephrasePrecision || bestRecall >= 0.5) && novel <= th.rephraseMaxNovel;
+  const origin: Origin = isRephrase ? 'rephrase' : 'ai';
   return { ...base, origin, charSim: best, precision, novel, basis: cands[0]?.text.slice(0, 160) };
 }
 

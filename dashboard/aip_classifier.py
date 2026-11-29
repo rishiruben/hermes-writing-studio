@@ -19,8 +19,8 @@ from typing import Iterable, Optional
 @dataclass(frozen=True)
 class Thresholds:
     correction_char_sim: float = 0.8
-    rephrase_precision: float = 0.7
-    rephrase_max_novel: int = 3
+    rephrase_precision: float = 0.45
+    rephrase_max_novel: int = 8
 
 
 DEFAULT_THRESHOLDS = Thresholds()
@@ -242,12 +242,17 @@ def classify_sentence(
         )
 
     union: set[str] = set()
+    best_recall = 0.0
     for c in cands[:3]:
         union.update(c.content)
+        if c.content:
+            matched = sum(1 for w in c.content if w in content)
+            best_recall = max(best_recall, matched / len(c.content))
     overlap = sum(1 for w in content if w in union)
     precision = overlap / len(content)
     novel = len(content) - overlap
-    origin = "rephrase" if (precision >= th.rephrase_precision and novel <= th.rephrase_max_novel) else "ai"
+    is_rephrase = (precision >= th.rephrase_precision or best_recall >= 0.5) and novel <= th.rephrase_max_novel
+    origin = "rephrase" if is_rephrase else "ai"
     return Classified(
         span.start,
         span.end,

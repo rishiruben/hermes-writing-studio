@@ -37,6 +37,8 @@ except ImportError:  # pragma: no cover - package import path
     from .storage import StudioStorage
 
 AIP_MARK = "aiProvenance"
+REFRAMED_MARK = "humanReframed"
+PASTED_MARK = "pastedProvenance"
 TEXTBLOCK_TYPES = frozenset({"paragraph", "heading", "codeBlock"})
 BLOCK_TYPES = frozenset({
     "paragraph",
@@ -78,7 +80,7 @@ DEFAULT_POLICY: dict[str, Any] = {
             "disclose_ai": True,
             "max_insert_chars_per_action": 5000,
             "no_plagiarism": True,
-            "preserve_user_edits": True,
+            "preserve_user_edits": False,
         },
         "audit": {"log_all_actions": True, "log_reasoning": False},
     },
@@ -88,8 +90,8 @@ DEFAULT_POLICY: dict[str, Any] = {
         "provenance": {
             "standard": "AIP/0.1",
             "correction_char_similarity": 0.8,
-            "rephrase_content_precision": 0.7,
-            "rephrase_max_novel_content_words": 3,
+            "rephrase_content_precision": 0.45,
+            "rephrase_max_novel_content_words": 8,
             "laundering_similarity": 0.85,
             "laundering_min_chars": 24,
         },
@@ -116,6 +118,13 @@ def block_fingerprint(node: dict[str, Any]) -> str:
 def _has_ai_mark(inline_node: dict[str, Any]) -> Optional[dict[str, Any]]:
     for mark in inline_node.get("marks") or []:
         if isinstance(mark, dict) and mark.get("type") == AIP_MARK:
+            return mark
+    return None
+
+
+def _has_pasted_mark(inline_node: dict[str, Any]) -> Optional[dict[str, Any]]:
+    for mark in inline_node.get("marks") or []:
+        if isinstance(mark, dict) and mark.get("type") == PASTED_MARK:
             return mark
     return None
 
@@ -147,7 +156,7 @@ def _human_runs(block: dict[str, Any]) -> list[str]:
     for child in block.get("content") or []:
         if child.get("type") == "text":
             text = child.get("text") or ""
-            if _has_ai_mark(child):
+            if _has_ai_mark(child) or _has_pasted_mark(child):
                 joined = "".join(cur)
                 if joined.strip():
                     runs.append(joined)
@@ -158,6 +167,28 @@ def _human_runs(block: dict[str, Any]) -> list[str]:
             cur.append(" ")
     joined = "".join(cur)
     if joined.strip():
+        runs.append(joined)
+    return runs
+
+
+def _pasted_runs(block: dict[str, Any]) -> list[str]:
+    runs: list[str] = []
+    cur: list[str] = []
+    for child in block.get("content") or []:
+        if child.get("type") == "text":
+            text = child.get("text") or ""
+            if not _has_ai_mark(child) and _has_pasted_mark(child):
+                cur.append(text)
+            else:
+                joined = "".join(cur).strip()
+                if joined:
+                    runs.append(joined)
+                cur = []
+        else:
+            if cur:
+                cur.append(" ")
+    joined = "".join(cur).strip()
+    if joined:
         runs.append(joined)
     return runs
 
@@ -253,24 +284,33 @@ def extract_outline(doc: dict[str, Any]) -> list[dict[str, Any]]:
 def provenance_stats(doc: dict[str, Any]) -> dict[str, Any]:
     ai_words = 0
     human_words = 0
+    pasted_words = 0
     chars = 0
     ai_chars = 0
+    pasted_chars = 0
     for tb in _textblocks_in(doc):
         for r in _ai_runs(tb):
             ai_words += len(_WORD_RE.findall(r))
             ai_chars += len(r)
+        for r in _pasted_runs(tb):
+            pasted_words += len(_WORD_RE.findall(r))
+            pasted_chars += len(r)
         for r in _human_runs(tb):
             human_words += len(_WORD_RE.findall(r))
         chars += len(_inline_text(tb))
-    words = ai_words + human_words
+    words = ai_words + human_words + pasted_words
     ai_percent = round((ai_words / words) * 1000) / 10 if words else 0.0
+    pasted_percent = round((pasted_words / words) * 1000) / 10 if words else 0.0
     return {
         "words": words,
         "aiWords": ai_words,
         "humanWords": human_words,
+        "pastedWords": pasted_words,
         "chars": chars,
         "aiChars": ai_chars,
+        "pastedChars": pasted_chars,
         "aiPercent": ai_percent,
+        "pastedPercent": pasted_percent,
     }
 
 
@@ -551,28 +591,6 @@ class ScopedBridge:
                 "blocked": True,
             }
 
-        target_block_id = params.get("targetBlockId")
-        if bp.get("must_adhere", {}).get("preserve_user_edits") and doc_id and target_block_id and action in ("doc.replace", "doc.edit"):
-            doc_row = self.storage.get_document(doc_id)
-            if doc_row:
-                edited = json.loads(doc_row.get("user_edited_block_ids") or "[]")
-                if target_block_id in edited:
-                    self.storage.append_audit_log(
-                        action,
-                        agent_name,
-                        doc_id,
-                        "blocked",
-                        {
-                            "reason": "Target block was edited by user since last agent action (preserve_user_edits)",
-                            "targetBlockId": target_block_id,
-                        },
-                    )
-                    return {
-                        "ok": False,
-                        "error": f"Block '{target_block_id}' was manually edited by the user and cannot be overwritten.",
-                        "preserved": True,
-                    }
-
         threshold = int(enf.get("replace_large_threshold_chars", 800))
         is_large_replace = action == "doc.replace" and isinstance(text_val, str) and len(text_val) > threshold
         requires_approval = (
@@ -824,6 +842,26 @@ class ScopedBridge:
                                             "action": action_id,
                                             "ts": now,
                                         },
+                                    }
+                                ],
+                            }
+                        )
+                    elif span.origin == "rephrase":
+                        prefix = " " if current_inlines else ""
+                        reframed_attrs: dict[str, Any] = {
+                            "agent": agent_name,
+                            "ts": now,
+                        }
+                        if span.basis:
+                            reframed_attrs["basis"] = span.basis
+                        current_inlines.append(
+                            {
+                                "type": "text",
+                                "text": prefix + chunk,
+                                "marks": [
+                                    {
+                                        "type": REFRAMED_MARK,
+                                        "attrs": reframed_attrs,
                                     }
                                 ],
                             }

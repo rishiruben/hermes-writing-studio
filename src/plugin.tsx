@@ -66,6 +66,7 @@ function StatusbarProvenancePill() {
     >
       <span>{stats.words}w</span>
       <span>{stats.aiPercent}% AI</span>
+      {stats.pastedWords > 0 && <span>{stats.pastedPercent}% pasted</span>}
     </button>
   );
 }

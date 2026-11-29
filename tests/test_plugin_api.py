@@ -162,16 +162,86 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         rebuilt_marks = put_data["document"]["content"]["content"][0]["content"][0].get("marks", [])
         self.assertTrue(any(m.get("type") == "aiProvenance" for m in rebuilt_marks))
 
-        # Preserve user edits: agent cannot overwrite a user-edited block
-        blocked = self.client.post(
+        # Agents CAN overwrite/reframe user-edited blocks (preserve_user_edits is False)
+        allowed = self.client.post(
             f"/api/plugins/writing-studio/documents/{doc_id}/actions",
             json={
                 "action": "doc.replace",
                 "params": {"targetBlockId": ai_block_id, "text": "Short replacement."},
             },
         )
-        self.assertFalse(blocked.json()["ok"])
-        self.assertTrue(blocked.json()["preserved"])
+        self.assertTrue(allowed.json()["ok"])
+
+    def test_voice_reframed_and_pasted_provenance(self) -> None:
+        doc_id = "doc_three_tier"
+        self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "Three Tier"})
+
+        # Record user dictation / human thought
+        dict_res = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/dictation",
+            json={
+                "transcript": "Writing tools feel like chatboxes because every prompt resets your train of thought instead of editing the draft directly.",
+                "source": "editor",
+            },
+        )
+        self.assertEqual(dict_res.status_code, 200)
+
+        doc_res = self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}").json()
+        blk_id = doc_res["document"]["content"]["content"][0]["attrs"]["id"]
+
+        # Agent reframes user's dictated idea in a different voice -> stays human-attributed & marked humanReframed
+        reframe = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/actions",
+            json={
+                "action": "doc.replace",
+                "params": {
+                    "targetBlockId": blk_id,
+                    "text": "Traditional AI writing tools act like isolated chatboxes, resetting your train of thought rather than editing the draft directly.",
+                },
+            },
+        )
+        self.assertTrue(reframe.json()["ok"])
+        after_reframe_res = self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}").json()
+        after_reframe = after_reframe_res["document"]
+        self.assertEqual(after_reframe_res["stats"]["aiWords"], 0)
+        self.assertGreater(after_reframe_res["stats"]["humanWords"], 0)
+        marks = after_reframe["content"]["content"][0]["content"][0].get("marks", [])
+        self.assertTrue(any(m.get("type") == "humanReframed" for m in marks))
+
+        # External copy-pasted text is flagged with pastedProvenance and excluded from humanWords
+        pasted_doc = {
+            "type": "doc",
+            "content": [
+                after_reframe["content"]["content"][0],
+                {
+                    "type": "paragraph",
+                    "attrs": {"id": "blk_pasted"},
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Copied external paragraph.",
+                            "marks": [{"type": "pastedProvenance", "attrs": {"ts": "2026-11-29T00:00:00Z", "chars": 26}}],
+                        }
+                    ],
+                },
+            ],
+        }
+        put_res = self.client.put(
+            f"/api/plugins/writing-studio/documents/{doc_id}",
+            json={"title": "Three Tier", "content": pasted_doc},
+        )
+        self.assertEqual(put_res.status_code, 200)
+        stats = put_res.json()["stats"]
+        self.assertEqual(stats["pastedWords"], 3)
+        self.assertGreater(stats["pastedPercent"], 0)
+
+        # Exports preserve pasted and reframed markers
+        md_exp = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/export",
+            json={"format": "markdown"},
+        ).json()
+        self.assertIn('data-human-reframed="true"', md_exp["content"])
+        self.assertIn('data-pasted="true"', md_exp["content"])
 
     def test_large_replace_approval_and_hash_chained_audit(self) -> None:
         doc_id = "doc_gate"

@@ -164,6 +164,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
 
           <span className="hws-stat-pill" title="AIP/0.1 Provenance Ratio">
             {state.stats.words}w &middot; {state.stats.aiPercent}% AI
+            {state.stats.pastedWords > 0 ? ` · ${state.stats.pastedPercent}% pasted` : ''}
           </span>
         </div>
 

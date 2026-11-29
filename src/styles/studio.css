@@ -22,6 +22,11 @@
   --hws-aip-border: #6366f1;
   --hws-aip-pill-bg: rgba(99, 102, 241, 0.22);
   --hws-aip-pill-fg: #818cf8;
+  --hws-reframed-border: #10b981;
+  --hws-pasted-bg: rgba(245, 158, 11, 0.14);
+  --hws-pasted-border: #d97706;
+  --hws-pasted-pill-bg: rgba(245, 158, 11, 0.22);
+  --hws-pasted-pill-fg: #f59e0b;
 
   container-type: inline-size;
   container-name: hws;
@@ -492,6 +497,85 @@
   left: 0;
   transform: translateY(-4px);
   background: #1e1b4b;
+  color: #ffffff;
+  font-family: var(--hws-font-sans);
+  font-size: 0.7rem;
+  padding: 3px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 40;
+}
+
+/* Human idea reframed in another voice (still human-attributed) */
+.hws-tiptap-wrap span.aip-reframed,
+.hws-tiptap-wrap span[data-human-reframed="true"] {
+  border-bottom: 1.5px dotted var(--hws-reframed-border) !important;
+  border-radius: 2px;
+  padding: 1px 2px;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.hws-tiptap-wrap span.aip-reframed:hover::before,
+.hws-tiptap-wrap span[data-human-reframed="true"]:hover::before {
+  content: "Human idea (voice reframed)";
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  transform: translateY(-4px);
+  background: #064e3b;
+  color: #ffffff;
+  font-family: var(--hws-font-sans);
+  font-size: 0.7rem;
+  padding: 3px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 40;
+}
+
+/* External copy-pasted text (flagged separately, not human-attributed) */
+.hws-tiptap-wrap span.aip-pasted,
+.hws-tiptap-wrap span[data-pasted="true"] {
+  background-color: var(--hws-pasted-bg) !important;
+  border-bottom: 1.5px dashed var(--hws-pasted-border) !important;
+  border-radius: 3px;
+  padding: 1px 4px;
+  margin: 0 1px;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.hws-tiptap-wrap span.aip-pasted::after,
+.hws-tiptap-wrap span[data-pasted="true"]::after {
+  content: "Pasted";
+  display: inline-block;
+  font-family: var(--hws-font-sans);
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: var(--hws-pasted-pill-fg);
+  background: var(--hws-pasted-pill-bg);
+  border: 1px solid color-mix(in srgb, var(--hws-pasted-border) 45%, transparent);
+  border-radius: 3px;
+  padding: 0 3px;
+  margin-left: 3px;
+  vertical-align: 0.22em;
+  line-height: 1.15;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hws-tiptap-wrap span.aip-pasted:hover::before,
+.hws-tiptap-wrap span[data-pasted="true"]:hover::before {
+  content: "Pasted from external source (unverified origin)";
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  transform: translateY(-4px);
+  background: #78350f;
   color: #ffffff;
   font-family: var(--hws-font-sans);
   font-size: 0.7rem;

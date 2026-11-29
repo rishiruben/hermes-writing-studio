@@ -26,9 +26,12 @@ export const $activeStats = atom<ProvenanceStats>({
   words: 0,
   aiWords: 0,
   humanWords: 0,
+  pastedWords: 0,
   chars: 0,
   aiChars: 0,
+  pastedChars: 0,
   aiPercent: 0,
+  pastedPercent: 0,
 });
 export const $docVersionTick = atom<number>(0);
 
