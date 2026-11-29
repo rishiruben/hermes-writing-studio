@@ -426,6 +426,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
             )
         )
         self.assertTrue(insert_res["ok"])
+        self.assertNotIn("document", insert_res)
         self.assertNotEqual(storage.get_sync_fingerprint(), fp_before)
 
         # User switches chat midway to a second agent (alakazam) -> pre_llm_call injects live draft & Noctowl's note
@@ -444,6 +445,23 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertTrue(read_res["ok"])
         self.assertEqual(read_res["id"], doc_id)
         self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
+
+        # Batch replace updates multiple blocks in one compact call without returning full document JSON
+        target_ids = [b["id"] for b in read_res["blocks"][:2]]
+        batch_res = json.loads(
+            agent_bridge.handle_replace(
+                {
+                    "edits": [
+                        {"target_block_id": target_ids[0], "text": "Shared document context replaces fragile single-bot history cleanly."},
+                        {"target_block_id": target_ids[1], "text": "Moreover, decoupled storage lets specialized personas hand off effortlessly."},
+                    ],
+                    "handoff_note": "Batch-tightened two paragraphs in one pass.",
+                }
+            )
+        )
+        self.assertTrue(batch_res["ok"])
+        self.assertEqual(batch_res["appliedCount"], 2)
+        self.assertNotIn("document", batch_res)
 
         # Clear focus -> unrelated chats get zero injection
         del_res = self.client.delete("/api/plugins/writing-studio/focus")

@@ -20,7 +20,7 @@ Use the `writing_studio_*` tools whenever the user is collaborating with you alo
    - Call `writing_studio_get_active` or `writing_studio_read` to inspect the active document, exact block IDs (`blk_...`), selected text, human dictations, and shared handoff notes (if plugin tools are deferred, run `tool_search("writing_studio")` first).
    - **Trust the `writing_studio_*` tool responses.** Do **not** inspect plugin source code, `studio.db`, or backend files with `terminal`/`read_file`/`execute_code`, do **not** run `computer_use`/screenshots, and do **not** create extra skills via `skill_manage` — just read, edit, and reply.
 2. **Respect human ideas, reframing, & three-tier provenance (`AIP/0.1`):**
-   - You **can** polish, rewrite, or reframe user-typed or dictated blocks using `writing_studio_replace` (user blocks are not immutable).
+   - You **can** polish, rewrite, or reframe user-typed or dictated blocks using `writing_studio_replace` (user blocks are not immutable). Pass `edits: [{ target_block_id, text }, ...]` to update multiple blocks in one call instead of calling `writing_studio_replace` repeatedly.
    - All text inserted or replaced via `writing_studio_insert` / `writing_studio_replace` is automatically classified against the user's dictated/typed `SentenceCorpus`:
      - Faithful corrections or voice-reframed versions of the user's core concepts stay **human-attributed** (`humanReframed` mark).
      - Net-new AI expansions or transitions are stamped with non-overridable `aiProvenance` attributed to your active agent profile.

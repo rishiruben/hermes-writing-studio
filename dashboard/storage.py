@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 GENESIS_HASH = "GENESIS_" + ("0" * 64)
+_INIT_PATHS_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: set[str] = set()
 
 
 def _utc_now() -> str:
@@ -54,9 +56,14 @@ class StudioStorage:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.execute("PRAGMA foreign_keys = ON")
-        if self.db_path != ":memory:":
-            self.conn.execute("PRAGMA journal_mode = WAL")
-        self._init_tables()
+        if self.db_path == ":memory:":
+            self._init_tables()
+        else:
+            with _INIT_PATHS_LOCK:
+                if self.db_path not in _INITIALIZED_DB_PATHS or not Path(self.db_path).exists():
+                    self.conn.execute("PRAGMA journal_mode = WAL")
+                    self._init_tables()
+                    _INITIALIZED_DB_PATHS.add(self.db_path)
 
     def _init_tables(self) -> None:
         with self._lock:

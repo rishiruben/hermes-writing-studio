@@ -248,6 +248,38 @@ def handle_read(args: dict[str, Any], **_kw: Any) -> str:
         return _json_ok(data)
 
 
+def _compact_write_response(
+    res: dict[str, Any],
+    *,
+    target_block_id: Optional[str] = None,
+    extra: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Return a token-lean write response without echoing the full TipTap document."""
+    doc = res.get("document") if isinstance(res.get("document"), dict) else {}
+    payload: dict[str, Any] = {
+        "ok": bool(res.get("ok")),
+        "docId": doc.get("id") or res.get("docId"),
+        "title": doc.get("title"),
+        "stats": res.get("stats") or doc.get("stats"),
+    }
+    if target_block_id:
+        payload["targetBlockId"] = target_block_id
+    for key in (
+        "actionId",
+        "pendingApproval",
+        "approvalId",
+        "preserved",
+        "blocked",
+        "restoredAiMarks",
+        "error",
+    ):
+        if key in res and res[key] is not None:
+            payload[key] = res[key]
+    if extra:
+        payload.update(extra)
+    return payload
+
+
 def _execute_write_action(action: str, args: dict[str, Any]) -> str:
     text = str(args.get("text") or "").strip()
     if not text:
@@ -270,7 +302,10 @@ def _execute_write_action(action: str, args: dict[str, Any]) -> str:
         handoff_note = str(args.get("handoff_note") or "").strip()
         if res.get("ok") and handoff_note:
             storage.add_handoff_note(doc_id, agent, handoff_note, kind="handoff")
-        return json.dumps(res, ensure_ascii=False)
+        return json.dumps(
+            _compact_write_response(res, target_block_id=target_block_id),
+            ensure_ascii=False,
+        )
 
 
 def handle_insert(args: dict[str, Any], **_kw: Any) -> str:
@@ -278,6 +313,60 @@ def handle_insert(args: dict[str, Any], **_kw: Any) -> str:
 
 
 def handle_replace(args: dict[str, Any], **_kw: Any) -> str:
+    edits = args.get("edits")
+    if isinstance(edits, list) and len(edits) > 0:
+        agent = active_agent_name()
+        with _open_runtime() as (storage, authority, bridge):
+            doc_id = _resolve_target_doc_id(storage, args.get("doc_id"))
+            if not doc_id:
+                return _json_err("No active document found in Writing Studio.")
+            authority.get_or_create_document(doc_id)
+
+            results: list[dict[str, Any]] = []
+            last_stats: Any = None
+            all_ok = True
+            for idx, item in enumerate(edits):
+                if not isinstance(item, dict):
+                    all_ok = False
+                    results.append({"index": idx, "ok": False, "error": "edit item must be an object"})
+                    continue
+                bid = str(item.get("target_block_id") or item.get("targetBlockId") or "").strip()
+                txt = str(item.get("text") or "").strip()
+                if not bid or not txt:
+                    all_ok = False
+                    results.append(
+                        {"index": idx, "targetBlockId": bid or None, "ok": False, "error": "target_block_id and text are required"}
+                    )
+                    continue
+                res = bridge.execute_action("doc.replace", {"docId": doc_id, "targetBlockId": bid, "text": txt}, agent)
+                if not res.get("ok"):
+                    all_ok = False
+                if res.get("stats") is not None:
+                    last_stats = res["stats"]
+                elif isinstance(res.get("document"), dict) and res["document"].get("stats") is not None:
+                    last_stats = res["document"]["stats"]
+                entry: dict[str, Any] = {"targetBlockId": bid, "ok": bool(res.get("ok"))}
+                for k in ("actionId", "pendingApproval", "approvalId", "error"):
+                    if res.get(k) is not None:
+                        entry[k] = res[k]
+                results.append(entry)
+
+            handoff_note = str(args.get("handoff_note") or "").strip()
+            if results and any(r.get("ok") for r in results) and handoff_note:
+                storage.add_handoff_note(doc_id, agent, handoff_note, kind="handoff")
+
+            return json.dumps(
+                {
+                    "ok": all_ok,
+                    "docId": doc_id,
+                    "appliedCount": sum(1 for r in results if r.get("ok")),
+                    "totalCount": len(results),
+                    "stats": last_stats,
+                    "results": results,
+                },
+                ensure_ascii=False,
+            )
+
     return _execute_write_action("doc.replace", args)
 
 
@@ -401,25 +490,37 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
     ),
     (
         "writing_studio_replace",
-        "Replace or reframe a specific block in Writing Studio (including user-typed/dictated blocks) while preserving human attribution on reframed ideas and gating replacements >800 chars.",
+        "Replace or reframe one or more blocks in Writing Studio (including user-typed/dictated blocks) while preserving human attribution on reframed ideas and gating replacements >800 chars.",
         {
             "name": "writing_studio_replace",
-            "description": "Replace or reframe an existing block by target_block_id in Writing Studio. Keeps human attribution when core concepts match the user's dictated/typed ideas, stamps net-new prose with AIP/0.1, and queues replacements >800 chars for approval.",
+            "description": "Replace or reframe existing block(s) in Writing Studio. Pass `edits: [{target_block_id, text}, ...]` to update multiple blocks in one fast call, or `target_block_id` + `text` for a single block. Keeps human attribution when core concepts match the user's dictated/typed ideas, stamps net-new prose with AIP/0.1, and queues replacements >800 chars for approval.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "target_block_id": {
                         "type": "string",
-                        "description": "Exact block ID from writing_studio_read to replace.",
+                        "description": "Exact block ID from writing_studio_read to replace (for single-block edits).",
                     },
-                    "text": {"type": "string", "description": "Replacement text for the block."},
+                    "text": {"type": "string", "description": "Replacement text for the block (for single-block edits)."},
+                    "edits": {
+                        "type": "array",
+                        "description": "Batch of `{target_block_id, text}` replacements to apply in a single call.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target_block_id": {"type": "string"},
+                                "text": {"type": "string"},
+                            },
+                            "required": ["target_block_id", "text"],
+                        },
+                    },
                     "doc_id": {"type": "string", "description": "Optional document ID (defaults to active draft)."},
                     "handoff_note": {
                         "type": "string",
                         "description": "Optional concise handoff note summarizing the replacement for future agents.",
                     },
                 },
-                "required": ["target_block_id", "text"],
+                "required": [],
             },
         },
         handle_replace,
