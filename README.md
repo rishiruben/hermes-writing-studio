@@ -1,6 +1,6 @@
 # Hermes Writing Studio
 
-Long-form writing canvas plugin for Hermes Desktop with live Noctowl/Hermes integration, hands-free voice dictation, scoped agent editing gates, and non-overridable AI Provenance (`AIP/0.1`).
+Long-form writing canvas plugin for Hermes Desktop with live Hermes integration, hands-free voice dictation, scoped agent editing gates, and non-overridable AI Provenance (`AIP/0.1`).
 
 ## Features
 
