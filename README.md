@@ -1,34 +1,87 @@
 # Hermes Writing Studio
 
-Long-form writing canvas plugin for Hermes Desktop with live Hermes integration, hands-free voice dictation, scoped agent editing gates, and non-overridable AI Provenance (`AIP/0.1`).
+**Co-write long-form essays, articles, and books inside Hermes Desktop — with shared cross-agent memory, voice dictation, and verifiable three-tier authorship provenance (`AIP/0.1`).**
 
-## Features
+Most AI writing tools trap you in a chatbox. Every time you ask for an edit, you lose your place in the draft; every time you switch agents, the new agent starts blind; and once an AI touches your paragraph, there is no honest record of what came from your mind versus what the model invented.
 
-- **Route & Split Pane:** Registers `/writing-studio` (`ROUTES_AREA`), a sidebar entry (`SIDEBAR_NAV_AREA`), command palette commands (`PALETTE_AREA`), keyboard shortcuts (`KEYBINDS_AREA`), and a dockable split pane (`panes`) beside live chat.
-- **AIP/0.1 Provenance:** Uses the canonical `aiProvenance` ProseMirror mark (`<span data-ai="true" class="aip">`) and deterministic `SentenceCorpus` classifier, interoperable with `byoa-writing-studio`. Client `RemoveMarkStep` filtering and server-side anti-laundering prevent stripping AI marks.
-- **Voice Dictation Corpus:** Captures dictation via Hermes streaming STT (`/api/audio/transcribe-stream`), Hermes relay STT (`/api/plugins/writing-studio/audio/transcribe`), or browser Web Speech API fallback. Every dictated utterance is persisted to `SentenceCorpus` so minor fixes and close rephrases stay human-formatted while net-new AI expansions are stamped with `aiProvenance`.
-- **Scoped Agent Gating & Audit:** Enforces `policy/boundary-policy.json` (`preserve_user_edits`, approval gating on `doc.replace` > 800 chars, blocked actions, 5000-char cap) with a SHA-256 hash-chained SQLite audit log.
-- **Exports:** Exports to Markdown, styled HTML, and OOXML `.docx` via `ctx.os.pickSavePath` + `ctx.rest` with `AIP/0.1` annotations intact.
+**Hermes Writing Studio** docks a distraction-free editorial canvas right next to your Hermes chat — or expands into a full-screen studio — where **any** Hermes agent (`Noctowl`, `Alakazam`, `Mew`, etc.) can read, edit, and reframe your draft live while preserving cryptographic and visual attribution of who authored what.
 
-## Development & Installation
+---
+
+## Why Writing Studio?
+
+- **Side-by-Side & Full-Screen Editorial Canvas:** Draft in a serif TipTap canvas (`H1–H3`, lists, blockquotes, tables, code, clean formatting) docked beside your active Hermes chat or expanded to full view.
+- **Seamless Cross-Agent Handoffs:** Documents, voice dictations, and `doc_handoff_notes` live in a shared cross-profile SQLite store (`~/.hermes/writing-studio/studio.db`). When Writing Studio is open, `pre_llm_call` injects `<writing_studio_live_context>` (active draft, outline, current text selection, recent dictations, and handoff notes) into whichever agent you switch to — zero lost context when switching personas mid-draft.
+- **Voice Dictation as First-Class Human Authorship:** Speak your rough thoughts directly into the studio (via browser Web Speech API or OpenAI Whisper `/voice/transcribe`). Every dictated utterance is stored in `SentenceCorpus` as a first-class human idea.
+- **Agents Can Reframe Your Ideas Without Stealing Credit:** Agents aren't locked out of user blocks. Ask an agent to tighten, polish, or reframe your dictated thoughts into another voice — as long as the core concepts match your `SentenceCorpus`, the prose **stays human-attributed** and is subtly marked `humanReframed`.
+- **Three-Tier `AIP/0.1` Provenance (Non-Overridable):**
+  | Tier | Visual Marker | Attribution | How It Happens |
+  | :--- | :--- | :--- | :--- |
+  | **Human / Reframed** | Clean text (or emerald dotted underline when voice-reframed) | `humanWords` (`0% AI`) | Typed directly, dictated, or agent-reframed from your dictated/typed concepts |
+  | **AI-Generated** | Indigo highlight + `AI` badge (`data-ai="true"`) | `aiWords` | Net-new prose, expansions, or filler introduced by an agent (non-overridable `RemoveMarkStep` guard + server-side anti-laundering) |
+  | **Copy-Pasted** | Amber highlight + `Pasted` badge (`data-pasted="true"`) | `pastedWords` (excluded from `humanWords`) | External text pasted into the editor — flagged separately because its origin cannot be verified |
+- **Fast Batch Edits & Safety Gates:** Agents can rewrite multiple blocks in a single `writing_studio_replace` batch call (`edits: [...]`), while replacements over `800` characters pause for your **Accept / Reject** approval. Every document mutation is recorded in a **SHA-256 hash-chained audit log** with full version snapshots.
+- **Portable Provenance Exports:** Export to **Markdown**, **HTML**, or **DOCX** with `AIP/0.1` metadata headers and inline human/reframed/AI/pasted provenance tags intact.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+  User["Writer (Type / Dictate / Paste)"] --> Canvas["Writing Studio Canvas (desktop/plugin.js)"]
+  Canvas -->|"Live sync + Focus heartbeat"| API["Dashboard API (dashboard/plugin_api.py)"]
+  API --> DB[("Shared SQLite Store (~/.hermes/writing-studio/studio.db)")]
+  DB -->|"pre_llm_call (<writing_studio_live_context>)"| AgentA["Agent A (e.g. Noctowl)"]
+  DB -->|"Instant continuity on switch"| AgentB["Agent B (e.g. Alakazam)"]
+  AgentA -->|"writing_studio_read / replace (batch) / insert"| Authority["DocumentAuthority + AIP/0.1 Classifier"]
+  Authority -->|"Human / Reframed / AI / Pasted + SHA-256 Audit"| DB
+```
+
+---
+
+## Installation
+
+### From the Hermes Plugin Catalog *(once PR #161605 is merged)*
+```bash
+hermes plugins install writing-studio
+hermes plugins enable writing-studio
+```
+
+### From Source (Local or Remote SSH Gateway)
+```bash
+git clone https://github.com/rishiruben/hermes-writing-studio.git
+cd hermes-writing-studio
+npm install
+npm run build
+npm run install:hermes
+# Optional: deploy to a remote Hermes host over SSH
+node scripts/install-local.mjs --ssh user@your-hermes-host
+```
+
+Then enable **Writing Studio** in Hermes Desktop (**Capabilities ▸ Plugins**) or run `hermes plugins enable writing-studio`.
+
+---
+
+## Agent Tools & Shortcuts
+
+- **7 Native Tools:** `writing_studio_get_active`, `writing_studio_list_documents`, `writing_studio_read`, `writing_studio_insert`, `writing_studio_replace` (supports single or batch `edits`), `writing_studio_create_document`, `writing_studio_add_handoff_note`
+- **1 Hook:** `pre_llm_call` (context injection only while Writing Studio is actively focused; zero overhead on unrelated chats)
+- **Keyboard Shortcuts:**
+  - `Mod+Alt+W` — Create a new document in Writing Studio
+  - `Mod+Alt+D` — Toggle voice dictation in Writing Studio
+
+---
+
+## Development & Verification
 
 ```bash
-npm install
 npm run typecheck
 npm test
 npm run test:py
 npm run lint:desktop
-npm run build
-npm run install:hermes
 ```
 
-`npm run install:hermes` installs:
-- `~/.hermes/desktop-plugins/writing-studio/plugin.js`
-- `~/.hermes/plugins/writing-studio/` (`plugin.yaml`, `dashboard/`, `policy/`)
+## License
 
-To enable the backend router in Hermes, enable `writing-studio` in **Settings ▸ Plugins** or run `hermes plugins enable writing-studio`.
-
-## Shortcuts
-
-- `Mod+Alt+W`: Create a new document in Writing Studio
-- `Mod+Alt+D`: Toggle voice dictation in Writing Studio
+MIT
