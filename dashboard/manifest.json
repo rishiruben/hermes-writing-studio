@@ -1,7 +1,7 @@
 {
   "name": "writing-studio",
   "label": "Writing Studio",
-  "description": "Long-form editorial writing canvas with voice dictation, Noctowl integration, and AIP/0.1 provenance.",
+  "description": "Long-form editorial writing canvas with voice dictation, live Hermes agent collaboration, and AIP/0.1 provenance.",
   "icon": "BookOpen",
   "version": "0.1.0",
   "tab": {

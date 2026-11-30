@@ -327,7 +327,7 @@ export function useDocumentState() {
 
   const handleAgentAction = useCallback(
     async (action: string, params: Record<string, unknown>): Promise<ActionResponse> => {
-      const agent = (host.state.profile.get() || '').trim() || 'noctowl';
+      const agent = (host.state.profile.get() || '').trim() || 'hermes';
       const res = await runAgentAction(docId, action, params, agent, []);
       if (res.ok && res.data?.content) {
         setContent(res.data.content);

@@ -1,7 +1,7 @@
 """Agent bridge for Hermes Writing Studio.
 
 Exposes cross-profile agent tools (`writing_studio_*`) and the `pre_llm_call`
-context-injection hook so any active Hermes agent (Noctowl, Alakazam, Mew, etc.)
+context-injection hook so any active Hermes agent profile
 can directly inspect and co-write inside the live Writing Studio canvas while
 preserving human edits, enforcing AIP/0.1 provenance, and handing off shared
 editorial context cleanly when the user switches agents mid-draft.

@@ -535,7 +535,7 @@ class ScopedBridge:
         self,
         action: str,
         params: dict[str, Any],
-        agent_name: str = "noctowl",
+        agent_name: str = "hermes",
         user_messages_in_session: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         bp = self.policy["boundary_policy"]

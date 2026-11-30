@@ -185,7 +185,7 @@ export const runAgentAction = (
   docId: string,
   action: string,
   params: Record<string, unknown>,
-  agentName = 'noctowl',
+  agentName = 'hermes',
   userMessages: string[] = []
 ) =>
   studioRest<ActionResponse>(`/documents/${encodeURIComponent(docId)}/actions`, {

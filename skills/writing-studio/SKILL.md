@@ -28,5 +28,5 @@ Use the `writing_studio_*` tools whenever the user is collaborating with you alo
    - Replacements over 800 characters automatically queue for user approval in the studio header/rail.
 3. **Maintain cross-agent continuity (seamless agent switching):**
    - Documents, dictations, and `doc_handoff_notes` live in the shared cross-profile store.
-   - If the user switches to a different bot (e.g., Noctowl -> Alakazam -> Mew) mid-draft, that bot automatically receives `<writing_studio_live_context>` on its first turn.
+   - If the user switches to a different agent profile mid-draft, that agent automatically receives `<writing_studio_live_context>` on its first turn.
    - After substantive edits or structural decisions, leave a crisp `writing_studio_add_handoff_note` (or pass `handoff_note` to `writing_studio_insert` / `writing_studio_replace`) noting what changed and what remains.

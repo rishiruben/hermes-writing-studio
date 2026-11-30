@@ -4,7 +4,7 @@
 
 Most AI writing tools trap you in a chatbox. Every time you ask for an edit, you lose your place in the draft; every time you switch agents, the new agent starts blind; and once an AI touches your paragraph, there is no honest record of what came from your mind versus what the model invented.
 
-**Hermes Writing Studio** docks a distraction-free editorial canvas right next to your Hermes chat — or expands into a full-screen studio — where **any** Hermes agent (`Noctowl`, `Alakazam`, `Mew`, etc.) can read, edit, and reframe your draft live while preserving cryptographic and visual attribution of who authored what.
+**Hermes Writing Studio** docks a distraction-free editorial canvas right next to your Hermes chat — or expands into a full-screen studio — where **any** Hermes agent can read, edit, and reframe your draft live while preserving cryptographic and visual attribution of who authored what.
 
 ---
 
@@ -32,8 +32,8 @@ flowchart LR
   User["Writer (Type / Dictate / Paste)"] --> Canvas["Writing Studio Canvas (desktop/plugin.js)"]
   Canvas -->|"Live sync + Focus heartbeat"| API["Dashboard API (dashboard/plugin_api.py)"]
   API --> DB[("Shared SQLite Store (~/.hermes/writing-studio/studio.db)")]
-  DB -->|"pre_llm_call (<writing_studio_live_context>)"| AgentA["Agent A (e.g. Noctowl)"]
-  DB -->|"Instant continuity on switch"| AgentB["Agent B (e.g. Alakazam)"]
+  DB -->|"pre_llm_call (<writing_studio_live_context>)"| AgentA["Agent Profile A"]
+  DB -->|"Instant continuity on switch"| AgentB["Agent Profile B"]
   AgentA -->|"writing_studio_read / replace (batch) / insert"| Authority["DocumentAuthority + AIP/0.1 Classifier"]
   Authority -->|"Human / Reframed / AI / Pasted + SHA-256 Audit"| DB
 ```

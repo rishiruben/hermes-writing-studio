@@ -305,7 +305,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                 }}
               >
                 <WandIcon />
-                <span>Polish with Noctowl</span>
+                <span>Polish with Agent</span>
               </button>
             )}
             {!voice.isListening && (lastDictated || voice.error) && (

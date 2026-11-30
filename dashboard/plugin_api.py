@@ -184,7 +184,7 @@ class DictationBody(BaseModel):
 class ActionBody(BaseModel):
     action: str
     params: dict[str, Any] = Field(default_factory=dict)
-    agentName: str = "noctowl"
+    agentName: str = "hermes"
     userMessages: list[str] = Field(default_factory=list)
 
 
@@ -485,7 +485,7 @@ def resolve_approval(approval_id: str, payload: ApprovalResolveBody):
         execution_result = bridge.execute_action(
             existing["action"],
             params,
-            stored_payload.get("agentName", "noctowl"),
+            stored_payload.get("agentName", "hermes"),
         )
         _broadcast_event({"type": "doc_updated", "docId": doc_id, "approvalId": approval_id})
     else:

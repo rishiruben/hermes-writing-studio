@@ -45,7 +45,7 @@ const recordDictation = (docId, transcript, source = "editor") => studioRest(`/d
   method: "POST",
   body: { transcript, source }
 });
-const runAgentAction = (docId, action, params, agentName = "noctowl", userMessages = []) => studioRest(`/documents/${encodeURIComponent(docId)}/actions`, {
+const runAgentAction = (docId, action, params, agentName = "hermes", userMessages = []) => studioRest(`/documents/${encodeURIComponent(docId)}/actions`, {
   method: "POST",
   body: { action, params, agentName, userMessages }
 });
@@ -31829,7 +31829,7 @@ const StudioEditor = ({
             },
             children: [
               /* @__PURE__ */ jsx(WandIcon, {}),
-              /* @__PURE__ */ jsx("span", { children: "Polish with Noctowl" })
+              /* @__PURE__ */ jsx("span", { children: "Polish with Agent" })
             ]
           }
         ),
@@ -32191,7 +32191,7 @@ function useDocumentState() {
   );
   const handleAgentAction = useCallback(
     async (action, params) => {
-      const agent = (host.state.profile.get() || "").trim() || "noctowl";
+      const agent = (host.state.profile.get() || "").trim() || "hermes";
       const res = await runAgentAction(docId, action, params, agent, []);
       if (res.ok && res.data?.content) {
         setContent(res.data.content);
@@ -33301,7 +33301,7 @@ function StatusbarProvenancePill() {
 const plugin = {
   id: "writing-studio",
   name: "Writing Studio",
-  description: "Long-form writing canvas with live Noctowl collaboration, voice dictation, and AIP/0.1 provenance.",
+  description: "Long-form writing canvas with live Hermes agent collaboration, voice dictation, and AIP/0.1 provenance.",
   defaultEnabled: true,
   register(ctx) {
     ctx.onDispose(mountPluginStyles());
@@ -33409,7 +33409,7 @@ const plugin = {
         data: {
           id: "writing-studio.openPane",
           label: "Open Writing Studio beside chat",
-          keywords: ["writing", "split", "pane", "noctowl", "chat"],
+          keywords: ["writing", "split", "pane", "agent", "chat"],
           run: openSplitBesideChat
         }
       },

@@ -74,7 +74,7 @@ function StatusbarProvenancePill() {
 const plugin: HermesPlugin = {
   id: 'writing-studio',
   name: 'Writing Studio',
-  description: 'Long-form writing canvas with live Noctowl collaboration, voice dictation, and AIP/0.1 provenance.',
+  description: 'Long-form writing canvas with live Hermes agent collaboration, voice dictation, and AIP/0.1 provenance.',
   defaultEnabled: true,
   register(ctx) {
     ctx.onDispose(mountPluginStyles());
@@ -195,7 +195,7 @@ const plugin: HermesPlugin = {
         data: {
           id: 'writing-studio.openPane',
           label: 'Open Writing Studio beside chat',
-          keywords: ['writing', 'split', 'pane', 'noctowl', 'chat'],
+          keywords: ['writing', 'split', 'pane', 'agent', 'chat'],
           run: openSplitBesideChat,
         } satisfies PaletteContribution,
       },
