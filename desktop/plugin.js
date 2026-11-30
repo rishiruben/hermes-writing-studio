@@ -30882,11 +30882,8 @@ function provenanceStats(doc) {
   };
 }
 
-function getSpeechRecognitionCtor() {
-  if (typeof window === "undefined") return null;
-  const w = window;
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
+const ROLLING_CHUNK_MS = 4e3;
+const MIN_SEGMENT_BYTES = 1200;
 function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -30898,28 +30895,74 @@ function blobToDataUrl(blob) {
     reader.readAsDataURL(blob);
   });
 }
-function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
+async function transcribeViaHermesNative(dataUrl, mimeType) {
+  const wsUrl = await resolveSiblingWsUrl(
+    {
+      connectionId: host.state.connectionId.get(),
+      profile: host.state.profile.get()
+    },
+    "/api/audio/transcribe"
+  );
+  const httpUrl = wsUrl.replace(/^ws(s?):/i, "http$1:");
+  const resp = await fetch(httpUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ data_url: dataUrl, mime_type: mimeType })
+  });
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const payload = await resp.json();
+      detail = payload.detail || payload.error || detail;
+    } catch {
+    }
+    throw new Error(detail);
+  }
+  const data = await resp.json();
+  return (data.transcript || "").trim();
+}
+async function transcribeSegment(blob, mimeType) {
+  const dataUrl = await blobToDataUrl(blob);
+  try {
+    const text = await transcribeViaHermesNative(dataUrl, mimeType);
+    return { text, engine: "hermes-native" };
+  } catch (nativeErr) {
+    try {
+      const res = await transcribeAudioRelay(dataUrl, mimeType);
+      return { text: (res.transcript || "").trim(), engine: "hermes-relay" };
+    } catch {
+      throw nativeErr;
+    }
+  }
+}
+function useStudioVoice({ onFinalTranscript }) {
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState("");
   const [error, setError] = useState(null);
-  const [engine, setEngine] = useState("hermes-stream");
+  const [engine, setEngine] = useState("hermes-native");
   const callbackRef = useRef(onFinalTranscript);
   callbackRef.current = onFinalTranscript;
-  const speechRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const streamRef = useRef(null);
   const audioCtxRef = useRef(null);
   const processorRef = useRef(null);
   const wsRef = useRef(null);
-  const chunksRef = useRef([]);
   const streamFinalPromiseRef = useRef(null);
-  const activeModeRef = useRef("none");
   const streamUnavailableRef = useRef(false);
-  const hasMedia = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
-  const hasSpeech = Boolean(getSpeechRecognitionCtor());
-  const isSupported = hasMedia || hasSpeech;
+  const rollingTimerRef = useRef(null);
+  const stoppingRef = useRef(false);
+  const inflightRef = useRef(0);
+  const activeRef = useRef(false);
+  const isSupported = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
+  const clearRollingTimer = useCallback(() => {
+    if (rollingTimerRef.current !== null) {
+      window.clearTimeout(rollingTimerRef.current);
+      rollingTimerRef.current = null;
+    }
+  }, []);
   const teardownMedia = useCallback(() => {
+    clearRollingTimer();
     try {
       processorRef.current?.disconnect();
     } catch {
@@ -30944,95 +30987,112 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
       wsRef.current = null;
     }
     streamFinalPromiseRef.current = null;
-  }, []);
-  const startWebSpeech = useCallback(() => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setError("Microphone dictation is unavailable in this environment.");
-      setEngine("unavailable");
-      return;
-    }
-    setError(null);
-    setEngine("web-speech");
-    activeModeRef.current = "speech";
-    const recognition = new Ctor();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = lang;
-    recognition.onstart = () => {
-      setIsListening(true);
-      setError(null);
-    };
-    recognition.onresult = (event) => {
-      let interim = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i];
-        const transcript = result[0]?.transcript ?? "";
-        if (result.isFinal) {
-          const cleaned = transcript.trim();
-          if (cleaned) {
-            callbackRef.current(cleaned, "web-speech");
+  }, [clearRollingTimer]);
+  const startRollingRecorder = useCallback(
+    (stream, mimeType) => {
+      setEngine("hermes-native");
+      setInterimTranscript("Listening live via Hermes STT — speak now...");
+      const startSegment = () => {
+        if (!activeRef.current || stoppingRef.current || !streamRef.current) return;
+        const chunks = [];
+        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
+        mediaRecorderRef.current = recorder;
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = async () => {
+          const recordedMime = recorder.mimeType || mimeType || "audio/webm";
+          const isFinalStop = stoppingRef.current;
+          if (!isFinalStop && activeRef.current) {
+            startSegment();
           }
-        } else {
-          interim += transcript;
-        }
-      }
-      setInterimTranscript(interim.trim());
-    };
-    recognition.onerror = (event) => {
-      const code = event?.error || "unknown";
-      if (code === "no-speech" || code === "aborted") return;
-      if (code === "not-allowed" || code === "service-not-allowed") {
-        setError("Microphone permission was denied.");
-      } else {
-        setError(`Speech recognition error: ${code}`);
-      }
-      setIsListening(false);
-      setInterimTranscript("");
-      activeModeRef.current = "none";
-    };
-    recognition.onend = () => {
-      setIsListening(false);
-      setInterimTranscript("");
-      speechRef.current = null;
-      activeModeRef.current = "none";
-    };
-    speechRef.current = recognition;
-    try {
-      recognition.start();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start microphone dictation.");
-      setIsListening(false);
-      activeModeRef.current = "none";
-    }
-  }, [lang]);
+          const blob = new Blob(chunks, { type: recordedMime });
+          if (blob.size < MIN_SEGMENT_BYTES) {
+            if (isFinalStop && inflightRef.current === 0) {
+              setIsTranscribing(false);
+              setIsListening(false);
+              setInterimTranscript("");
+              activeRef.current = false;
+              stoppingRef.current = false;
+              teardownMedia();
+            }
+            return;
+          }
+          inflightRef.current += 1;
+          if (isFinalStop) setIsTranscribing(true);
+          try {
+            const { text, engine: usedEngine } = await transcribeSegment(blob, recordedMime);
+            setEngine(usedEngine);
+            if (text) {
+              setInterimTranscript(text);
+              callbackRef.current(text, usedEngine);
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Transcription failed";
+            setError(msg);
+            stoppingRef.current = true;
+            activeRef.current = false;
+            clearRollingTimer();
+            try {
+              if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+                mediaRecorderRef.current.onstop = null;
+                mediaRecorderRef.current.stop();
+              }
+            } catch {
+            }
+            setIsListening(false);
+            setInterimTranscript("");
+            teardownMedia();
+          } finally {
+            inflightRef.current = Math.max(0, inflightRef.current - 1);
+            if (stoppingRef.current && inflightRef.current === 0) {
+              setIsTranscribing(false);
+              setIsListening(false);
+              setInterimTranscript("");
+              activeRef.current = false;
+              stoppingRef.current = false;
+              teardownMedia();
+            }
+          }
+        };
+        recorder.start();
+        clearRollingTimer();
+        rollingTimerRef.current = window.setTimeout(() => {
+          rollingTimerRef.current = null;
+          if (activeRef.current && !stoppingRef.current && recorder.state === "recording") {
+            recorder.stop();
+          }
+        }, ROLLING_CHUNK_MS);
+      };
+      startSegment();
+      setIsListening(true);
+    },
+    [clearRollingTimer, teardownMedia]
+  );
   const startHermesCapture = useCallback(async () => {
     setError(null);
+    stoppingRef.current = false;
+    activeRef.current = true;
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true }
       });
     } catch (err) {
-      if (hasSpeech) {
-        startWebSpeech();
-        return;
-      }
+      activeRef.current = false;
       setError(err instanceof Error ? err.message : "Microphone access failed.");
       return;
     }
     const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"].find(
       (t) => MediaRecorder.isTypeSupported(t)
     ) ?? "";
-    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
-    chunksRef.current = [];
     streamRef.current = stream;
-    mediaRecorderRef.current = recorder;
-    activeModeRef.current = "media";
-    recorder.ondataavailable = (ev) => {
-      if (ev.data.size > 0) chunksRef.current.push(ev.data);
-    };
+    if (streamUnavailableRef.current) {
+      startRollingRecorder(stream, mimeType);
+      return;
+    }
     let wsOpened = false;
+    let receivedPartial = false;
     let settleStreamFinal = () => void 0;
     streamFinalPromiseRef.current = new Promise((resolve) => {
       let resolved = false;
@@ -31043,6 +31103,30 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
         }
       };
     });
+    const fallbackToRolling = () => {
+      streamUnavailableRef.current = true;
+      try {
+        processorRef.current?.disconnect();
+      } catch {
+      }
+      processorRef.current = null;
+      try {
+        void audioCtxRef.current?.close();
+      } catch {
+      }
+      audioCtxRef.current = null;
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+        }
+        wsRef.current = null;
+      }
+      streamFinalPromiseRef.current = null;
+      if (activeRef.current && !stoppingRef.current && streamRef.current) {
+        startRollingRecorder(streamRef.current, mimeType);
+      }
+    };
     try {
       const wsUrl = await resolveSiblingWsUrl(
         {
@@ -31054,7 +31138,6 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
       const ws = new WebSocket(wsUrl);
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
-      let receivedPartial = false;
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data));
@@ -31066,28 +31149,17 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
             ws.close();
           } else if (msg.type === "error") {
             settleStreamFinal(null);
-            ws.close();
-            if (!receivedPartial && hasSpeech && activeModeRef.current === "media") {
-              streamUnavailableRef.current = true;
-              recorder.onstop = null;
-              try {
-                if (recorder.state !== "inactive") recorder.stop();
-              } catch {
-              }
-              activeModeRef.current = "none";
-              teardownMedia();
-              startWebSpeech();
+            if (!receivedPartial && activeRef.current && !stoppingRef.current) {
+              fallbackToRolling();
+            } else {
+              ws.close();
             }
           }
         } catch {
         }
       };
-      ws.onerror = () => {
-        settleStreamFinal(null);
-      };
-      ws.onclose = () => {
-        settleStreamFinal(null);
-      };
+      ws.onerror = () => settleStreamFinal(null);
+      ws.onclose = () => settleStreamFinal(null);
       wsOpened = await new Promise((resolve) => {
         const timer = window.setTimeout(() => resolve(false), 1e3);
         ws.onopen = () => {
@@ -31119,124 +31191,71 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
         source.connect(proc);
         proc.connect(ctx.destination);
         setEngine("hermes-stream");
-      } else {
-        streamUnavailableRef.current = true;
-        ws.close();
-        wsRef.current = null;
-        settleStreamFinal(null);
-        if (hasSpeech) {
-          activeModeRef.current = "none";
-          teardownMedia();
-          startWebSpeech();
-          return;
-        }
-        setEngine("hermes-relay");
-      }
-    } catch {
-      streamUnavailableRef.current = true;
-      settleStreamFinal(null);
-      if (hasSpeech) {
-        activeModeRef.current = "none";
-        teardownMedia();
-        startWebSpeech();
+        setIsListening(true);
         return;
       }
-      setEngine("hermes-relay");
+    } catch {
     }
-    recorder.onstop = async () => {
-      const chunks = chunksRef.current;
-      const recordedMime = recorder.mimeType || mimeType || "audio/webm";
-      chunksRef.current = [];
-      setIsListening(false);
-      setInterimTranscript("");
-      let finalText = null;
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && streamFinalPromiseRef.current) {
-        setIsTranscribing(true);
-        try {
-          wsRef.current.send(JSON.stringify({ eos: true }));
-          finalText = await Promise.race([
-            streamFinalPromiseRef.current,
-            new Promise((r) => window.setTimeout(() => r(null), 6e3))
-          ]);
-        } catch {
-          finalText = null;
-        }
-      }
-      if (!finalText && chunks.length > 0) {
-        setIsTranscribing(true);
-        try {
-          const blob = new Blob(chunks, { type: recordedMime });
-          const dataUrl = await blobToDataUrl(blob);
-          const res = await transcribeAudioRelay(dataUrl, recordedMime);
-          if (res.transcript) {
-            finalText = res.transcript;
-            setEngine("hermes-relay");
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "Transcription failed";
-          if (hasSpeech) {
-            setError("Hermes STT not configured; switch to Web Speech by clicking Dictate again.");
-          } else {
-            setError(msg);
-          }
-        }
-      }
-      setIsTranscribing(false);
-      activeModeRef.current = "none";
-      teardownMedia();
-      if (finalText && finalText.trim()) {
-        callbackRef.current(finalText.trim(), wsOpened ? "hermes-stream" : "hermes-relay");
-      }
-    };
-    recorder.start(250);
-    setIsListening(true);
-  }, [hasSpeech, startWebSpeech, teardownMedia]);
+    fallbackToRolling();
+  }, [startRollingRecorder]);
   const start = useCallback(() => {
     if (isListening || isTranscribing) return;
-    if (hasSpeech && streamUnavailableRef.current) {
-      startWebSpeech();
-    } else if (hasMedia) {
-      void startHermesCapture();
-    } else if (hasSpeech) {
-      startWebSpeech();
-    } else {
+    if (!isSupported) {
       setEngine("unavailable");
       setError("Microphone dictation is unavailable in this environment.");
-    }
-  }, [hasMedia, hasSpeech, isListening, isTranscribing, startHermesCapture, startWebSpeech]);
-  const stop = useCallback(() => {
-    if (activeModeRef.current === "speech" && speechRef.current) {
-      try {
-        speechRef.current.stop();
-      } catch {
-      }
-      setIsListening(false);
-      setInterimTranscript("");
-      activeModeRef.current = "none";
       return;
     }
-    if (activeModeRef.current === "media" && mediaRecorderRef.current) {
-      if (mediaRecorderRef.current.state !== "inactive") {
-        mediaRecorderRef.current.stop();
-      } else {
-        teardownMedia();
-        setIsListening(false);
-        activeModeRef.current = "none";
+    void startHermesCapture();
+  }, [isListening, isSupported, isTranscribing, startHermesCapture]);
+  const stop = useCallback(async () => {
+    if (!activeRef.current) return;
+    stoppingRef.current = true;
+    clearRollingTimer();
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && streamFinalPromiseRef.current) {
+      setIsListening(false);
+      setIsTranscribing(true);
+      let finalText = null;
+      try {
+        wsRef.current.send(JSON.stringify({ eos: true }));
+        finalText = await Promise.race([
+          streamFinalPromiseRef.current,
+          new Promise((r) => window.setTimeout(() => r(null), 6e3))
+        ]);
+      } catch {
+        finalText = null;
       }
+      setIsTranscribing(false);
+      setInterimTranscript("");
+      activeRef.current = false;
+      stoppingRef.current = false;
+      teardownMedia();
+      if (finalText && finalText.trim()) {
+        callbackRef.current(finalText.trim(), "hermes-stream");
+      }
+      return;
     }
-  }, [teardownMedia]);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    } else if (inflightRef.current === 0) {
+      setIsListening(false);
+      setIsTranscribing(false);
+      setInterimTranscript("");
+      activeRef.current = false;
+      stoppingRef.current = false;
+      teardownMedia();
+    }
+  }, [clearRollingTimer, teardownMedia]);
   const toggle = useCallback(() => {
-    if (isListening) stop();
+    if (isListening) void stop();
     else start();
   }, [isListening, start, stop]);
   useEffect(() => {
     return () => {
-      try {
-        speechRef.current?.stop();
-      } catch {
-      }
+      activeRef.current = false;
+      stoppingRef.current = true;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
+          mediaRecorderRef.current.onstop = null;
           mediaRecorderRef.current.stop();
         } catch {
         }
