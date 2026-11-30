@@ -19,45 +19,10 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-async function transcribeViaHermesNative(dataUrl: string, mimeType: string): Promise<string> {
-  const wsUrl = await resolveSiblingWsUrl(
-    {
-      connectionId: host.state.connectionId.get(),
-      profile: host.state.profile.get(),
-    },
-    '/api/audio/transcribe'
-  );
-  const httpUrl = wsUrl.replace(/^ws(s?):/i, 'http$1:');
-  const resp = await fetch(httpUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data_url: dataUrl, mime_type: mimeType }),
-  });
-  if (!resp.ok) {
-    let detail = `HTTP ${resp.status}`;
-    try {
-      const payload = (await resp.json()) as { detail?: string; error?: string };
-      detail = payload.detail || payload.error || detail;
-    } catch {}
-    throw new Error(detail);
-  }
-  const data = (await resp.json()) as { transcript?: string };
-  return (data.transcript || '').trim();
-}
-
 async function transcribeSegment(blob: Blob, mimeType: string): Promise<{ text: string; engine: VoiceEngine }> {
   const dataUrl = await blobToDataUrl(blob);
-  try {
-    const text = await transcribeViaHermesNative(dataUrl, mimeType);
-    return { text, engine: 'hermes-native' };
-  } catch (nativeErr) {
-    try {
-      const res = await transcribeAudioRelay(dataUrl, mimeType);
-      return { text: (res.transcript || '').trim(), engine: 'hermes-relay' };
-    } catch {
-      throw nativeErr;
-    }
-  }
+  const res = await transcribeAudioRelay(dataUrl, mimeType);
+  return { text: (res.transcript || '').trim(), engine: 'hermes-native' };
 }
 
 interface UseStudioVoiceOptions {

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 _HERE = Path(__file__).resolve().parent
@@ -622,7 +622,7 @@ def export_document(doc_id: str, payload: ExportBody):
 
 
 @router.post("/audio/transcribe")
-async def transcribe_audio(payload: TranscribeBody):
+async def transcribe_audio(payload: TranscribeBody, request: Request):
     data_url = (payload.data_url or "").strip()
     if not data_url.startswith("data:") or "," not in data_url:
         raise HTTPException(status_code=400, detail="Invalid audio payload")
@@ -641,12 +641,54 @@ async def transcribe_audio(payload: TranscribeBody):
     if len(audio_bytes) > _MAX_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Audio recording is too large")
 
+    # Prefer Hermes' native /api/audio/transcribe route in-process (inherits Nous Audio Gateway / configured STT)
+    has_native_audio = any(
+        getattr(r, "path", None) == "/api/audio/transcribe" and "POST" in (getattr(r, "methods", None) or set())
+        for r in getattr(request.app, "routes", ())
+    )
+    if has_native_audio:
+        try:
+            import httpx
+
+            fwd_headers = {
+                k: v
+                for k, v in request.headers.items()
+                if k.lower() in ("authorization", "cookie", "x-hermes-token", "x-hermes-profile")
+            }
+            profile_q = (request.query_params.get("profile") or "").strip()
+            params = {"profile": profile_q} if profile_q else None
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=request.app),
+                base_url="http://127.0.0.1",
+                timeout=60.0,
+            ) as client:
+                resp = await client.post(
+                    "/api/audio/transcribe",
+                    json={"data_url": data_url, "mime_type": mime_type},
+                    headers=fwd_headers,
+                    params=params,
+                )
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code not in (401, 403, 404):
+                detail = resp.text[:300]
+                try:
+                    j = resp.json()
+                    detail = str(j.get("detail") or j.get("error") or detail)
+                except Exception:
+                    pass
+                raise HTTPException(status_code=resp.status_code, detail=detail)
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
     ext = _AUDIO_MIME_EXTENSIONS.get(mime_type, ".webm")
     api_key = _get_secret("OPENAI_API_KEY")
     if not api_key:
         raise HTTPException(
             status_code=503,
-            detail="Voice transcription requires OPENAI_API_KEY (or use browser Web Speech dictation).",
+            detail="Voice transcription requires Hermes STT or OPENAI_API_KEY.",
         )
 
     base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
