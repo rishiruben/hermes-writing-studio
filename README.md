@@ -6,6 +6,22 @@ Most AI writing tools trap you in a chatbox. Every time you ask for an edit, you
 
 **Hermes Writing Studio** docks a distraction-free editorial canvas right next to your Hermes chat — or expands into a full-screen studio — where **any** Hermes agent can read, edit, and reframe your draft live while preserving cryptographic and visual attribution of who authored what.
 
+![Hermes Writing Studio split-pane co-writing with Human Reframed and AI Provenance](assets/studio-human-reframed.jpg)
+
+---
+
+## Screenshots
+
+| Full-Screen Studio & Voice Dictation Corpus | `>800`-Character Approval Gate |
+| :---: | :---: |
+| ![Full-Screen Studio & Dictation](assets/studio-full-dictation.jpg) | ![Approval Gate in Split Pane](assets/studio-approval-gate.jpg) |
+| *Dictate rough thoughts directly into the human corpus (`0% AI`), then click **Polish with Agent**.* | *Large replacements (`>800` chars) automatically pause as pending approvals instead of overwriting silently.* |
+
+| Human Idea (Voice Reframed) | Non-Overridable `AIP/0.1` AI Provenance |
+| :---: | :---: |
+| ![Human Reframed Tooltip](assets/studio-human-reframed.jpg) | ![AI-Origin Tooltip](assets/studio-ai-provenance.jpg) |
+| *Reframed dictated concepts keep human attribution with an emerald dotted underline and hover tooltip.* | *Net-new AI phrasing is stamped with non-overridable indigo `AI` badges and agent attribution.* |
+
 ---
 
 ## Why Writing Studio?
