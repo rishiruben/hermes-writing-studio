@@ -11,7 +11,7 @@ Most AI writing tools trap you in a chatbox. Every time you ask for an edit, you
 ## Why Writing Studio?
 
 - **Side-by-Side & Full-Screen Editorial Canvas:** Draft in a serif TipTap canvas (`H1–H3`, lists, blockquotes, tables, code, clean formatting) docked beside your active Hermes chat or expanded to full view.
-- **Seamless Cross-Agent Handoffs:** Documents, voice dictations, and `doc_handoff_notes` live in a shared cross-profile SQLite store (`~/.hermes/writing-studio/studio.db`). When Writing Studio is open, `pre_llm_call` injects `<writing_studio_live_context>` (active draft, outline, current text selection, recent dictations, and handoff notes) into whichever agent you switch to — zero lost context when switching personas mid-draft.
+- **Profile-Isolated by Default, Opt-In Cross-Profile Handoffs:** By default, each Hermes profile stores its own isolated documents, voice dictations, and `doc_handoff_notes` under its active profile home (`<HERMES_HOME>/writing-studio/studio.db`, resolved via `get_hermes_home()`). When Writing Studio is open, `pre_llm_call` injects `<writing_studio_live_context>` (active draft, outline, current text selection, recent dictations, and handoff notes) for the active profile. Set `WRITING_STUDIO_SHARED_PROFILES=1` to explicitly opt in to sharing drafts and live context across profiles when switching agents mid-draft.
 - **Voice Dictation as First-Class Human Authorship:** Speak your rough thoughts directly into the studio (via browser Web Speech API or OpenAI Whisper `/voice/transcribe`). Every dictated utterance is stored in `SentenceCorpus` as a first-class human idea.
 - **Agents Can Reframe Your Ideas Without Stealing Credit:** Agents aren't locked out of user blocks. Ask an agent to tighten, polish, or reframe your dictated thoughts into another voice — as long as the core concepts match your `SentenceCorpus`, the prose **stays human-attributed** and is subtly marked `humanReframed`.
 - **Three-Tier `AIP/0.1` Provenance (Non-Overridable):**
@@ -31,9 +31,9 @@ Most AI writing tools trap you in a chatbox. Every time you ask for an edit, you
 flowchart LR
   User["Writer (Type / Dictate / Paste)"] --> Canvas["Writing Studio Canvas (desktop/plugin.js)"]
   Canvas -->|"Live sync + Focus heartbeat"| API["Dashboard API (dashboard/plugin_api.py)"]
-  API --> DB[("Shared SQLite Store (~/.hermes/writing-studio/studio.db)")]
-  DB -->|"pre_llm_call (<writing_studio_live_context>)"| AgentA["Agent Profile A"]
-  DB -->|"Instant continuity on switch"| AgentB["Agent Profile B"]
+  API --> DB[("Profile SQLite Store (<HERMES_HOME>/writing-studio/studio.db)")]
+  DB -->|"pre_llm_call (<writing_studio_live_context>)"| AgentA["Active Agent Profile"]
+  DB -.->|"Opt-in (WRITING_STUDIO_SHARED_PROFILES=1)"| AgentB["Other Agent Profiles"]
   AgentA -->|"writing_studio_read / replace (batch) / insert"| Authority["DocumentAuthority + AIP/0.1 Classifier"]
   Authority -->|"Human / Reframed / AI / Pasted + SHA-256 Audit"| DB
 ```

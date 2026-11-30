@@ -429,44 +429,75 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertNotIn("document", insert_res)
         self.assertNotEqual(storage.get_sync_fingerprint(), fp_before)
 
-        # User switches chat midway to a second agent (alakazam) -> pre_llm_call injects live draft & Noctowl's note
+        # Default (profile isolation): a different profile does NOT receive profile A's focus context
+        os.environ.pop("WRITING_STUDIO_SHARED_PROFILES", None)
         os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "alakazam")
-        injected = agent_bridge.on_pre_llm_call(user_message="Continue this draft.")
-        self.assertIsNotNone(injected)
-        ctx_text = injected["context"]  # type: ignore[index]
-        self.assertIn("Current agent profile: alakazam", ctx_text)
-        self.assertIn("On Agent Memory", ctx_text)
-        self.assertIn('Selected passage in editor: "Shared document context"', ctx_text)
-        self.assertIn("Shared document context replaces fragile single-bot history.", ctx_text)
-        self.assertIn("[noctowl | handoff] Added opening transition", ctx_text)
+        self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Continue this draft."))
 
-        # Tool read works for second agent with block IDs intact
-        read_res = json.loads(agent_bridge.handle_read({}))
-        self.assertTrue(read_res["ok"])
-        self.assertEqual(read_res["id"], doc_id)
-        self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
-
-        # Batch replace updates multiple blocks in one compact call without returning full document JSON
-        target_ids = [b["id"] for b in read_res["blocks"][:2]]
-        batch_res = json.loads(
-            agent_bridge.handle_replace(
+        # When WRITING_STUDIO_SHARED_PROFILES=1 is explicitly opted in, second profile gets handoff context
+        os.environ["WRITING_STUDIO_SHARED_PROFILES"] = "1"
+        try:
+            os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "noctowl")
+            self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "On Agent Memory"})
+            self.client.post(
+                f"/api/plugins/writing-studio/documents/{doc_id}/dictation",
+                json={"transcript": "Shared document context replaces fragile single-bot history.", "source": "editor"},
+            )
+            self.client.post(
+                "/api/plugins/writing-studio/focus",
+                json={
+                    "docId": doc_id,
+                    "title": "On Agent Memory",
+                    "mode": "pane",
+                    "selectionText": "Shared document context",
+                    "activeProfile": "noctowl",
+                },
+            )
+            agent_bridge.handle_insert(
                 {
-                    "edits": [
-                        {"target_block_id": target_ids[0], "text": "Shared document context replaces fragile single-bot history cleanly."},
-                        {"target_block_id": target_ids[1], "text": "Moreover, decoupled storage lets specialized personas hand off effortlessly."},
-                    ],
-                    "handoff_note": "Batch-tightened two paragraphs in one pass.",
+                    "text": "Moreover, decoupled storage allows seamless handoffs across specialized personas.",
+                    "handoff_note": "Added opening transition; next pass should tighten conclusion.",
                 }
             )
-        )
-        self.assertTrue(batch_res["ok"])
-        self.assertEqual(batch_res["appliedCount"], 2)
-        self.assertNotIn("document", batch_res)
+            os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "alakazam")
+            injected = agent_bridge.on_pre_llm_call(user_message="Continue this draft.")
+            self.assertIsNotNone(injected)
+            ctx_text = injected["context"]  # type: ignore[index]
+            self.assertIn("Current agent profile: alakazam", ctx_text)
+            self.assertIn("On Agent Memory", ctx_text)
+            self.assertIn('Selected passage in editor: "Shared document context"', ctx_text)
+            self.assertIn("Shared document context replaces fragile single-bot history.", ctx_text)
+            self.assertIn("[noctowl | handoff] Added opening transition", ctx_text)
 
-        # Clear focus -> unrelated chats get zero injection
-        del_res = self.client.delete("/api/plugins/writing-studio/focus")
-        self.assertEqual(del_res.status_code, 200)
-        self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Unrelated chat"))
+            # Tool read works for second agent with block IDs intact
+            read_res = json.loads(agent_bridge.handle_read({}))
+            self.assertTrue(read_res["ok"])
+            self.assertEqual(read_res["id"], doc_id)
+            self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
+
+            # Batch replace updates multiple blocks in one compact call without returning full document JSON
+            target_ids = [b["id"] for b in read_res["blocks"][:2]]
+            batch_res = json.loads(
+                agent_bridge.handle_replace(
+                    {
+                        "edits": [
+                            {"target_block_id": target_ids[0], "text": "Shared document context replaces fragile single-bot history cleanly."},
+                            {"target_block_id": target_ids[1], "text": "Moreover, decoupled storage lets specialized personas hand off effortlessly."},
+                        ],
+                        "handoff_note": "Batch-tightened two paragraphs in one pass.",
+                    }
+                )
+            )
+            self.assertTrue(batch_res["ok"])
+            self.assertEqual(batch_res["appliedCount"], 2)
+            self.assertNotIn("document", batch_res)
+
+            # Clear focus -> unrelated chats get zero injection
+            del_res = self.client.delete("/api/plugins/writing-studio/focus")
+            self.assertEqual(del_res.status_code, 200)
+            self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Unrelated chat"))
+        finally:
+            os.environ.pop("WRITING_STUDIO_SHARED_PROFILES", None)
 
     def test_concurrent_plugin_api_sibling_imports(self) -> None:
         for name in list(sys.modules):

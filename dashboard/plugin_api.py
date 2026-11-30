@@ -153,7 +153,7 @@ def _ws_upgrade_authorized(ws: WebSocket) -> bool:
     app = ws.scope.get("app")
     app_state = getattr(app, "state", None)
     if app_state is not None and getattr(app_state, "auth_required", False):
-        expected = str(getattr(app_state, "access_token", "") or os.environ.get("HERMES_DASHBOARD_TOKEN") or "").strip()
+        expected = str(getattr(app_state, "access_token", "") or "").strip()
         if expected:
             auth_hdr = (ws.headers.get("authorization") or "").strip()
             bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
@@ -161,6 +161,15 @@ def _ws_upgrade_authorized(ws: WebSocket) -> bool:
             if not token or not hmac.compare_digest(token, expected):
                 return False
     return True
+
+
+def _get_secret(name: str) -> str:
+    """Resolve a profile-scoped secret via Hermes' public ``agent.secret_scope.get_secret``."""
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:
+        return (os.environ.get(name) or "").strip()
+    return (get_secret(name) or "").strip()
 
 
 # --- Request models ---
@@ -633,7 +642,7 @@ async def transcribe_audio(payload: TranscribeBody):
         raise HTTPException(status_code=413, detail="Audio recording is too large")
 
     ext = _AUDIO_MIME_EXTENSIONS.get(mime_type, ".webm")
-    api_key = (os.environ.get("OPENAI_API_KEY") or os.environ.get("HERMES_VOICE_API_KEY") or "").strip()
+    api_key = _get_secret("OPENAI_API_KEY")
     if not api_key:
         raise HTTPException(
             status_code=503,

@@ -26,7 +26,7 @@ Use the `writing_studio_*` tools whenever the user is collaborating with you alo
      - Net-new AI expansions or transitions are stamped with non-overridable `aiProvenance` attributed to your active agent profile.
      - Copy-pasted external text is flagged separately (`pastedProvenance`) and excluded from human attribution.
    - Replacements over 800 characters automatically queue for user approval in the studio header/rail.
-3. **Maintain cross-agent continuity (seamless agent switching):**
-   - Documents, dictations, and `doc_handoff_notes` live in the shared cross-profile store.
-   - If the user switches to a different agent profile mid-draft, that agent automatically receives `<writing_studio_live_context>` on its first turn.
+3. **Maintain editorial continuity:**
+   - Documents, dictations, and `doc_handoff_notes` are stored per active profile by default (and can be shared across profiles when `WRITING_STUDIO_SHARED_PROFILES=1` is opted in).
+   - While Writing Studio is focused, the active agent automatically receives `<writing_studio_live_context>` on each turn.
    - After substantive edits or structural decisions, leave a crisp `writing_studio_add_handoff_note` (or pass `handoff_note` to `writing_studio_insert` / `writing_studio_replace`) noting what changed and what remains.

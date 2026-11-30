@@ -27,23 +27,45 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def is_cross_profile_sharing_enabled() -> bool:
+    """Return True only when cross-profile DB/context sharing is explicitly opted in."""
+    raw = (os.environ.get("WRITING_STUDIO_SHARED_PROFILES") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
 def resolve_studio_db_path() -> Path:
-    """Resolve the shared cross-profile SQLite database path for Writing Studio."""
+    """Resolve the SQLite database path for Writing Studio.
+
+    By default, data is isolated per active Hermes profile via ``get_hermes_home()``.
+    Set ``WRITING_STUDIO_SHARED_PROFILES=1`` to opt in to a shared DB across profiles,
+    or ``HERMES_WRITING_STUDIO_DB`` to specify an explicit path.
+    """
     override = (os.environ.get("HERMES_WRITING_STUDIO_DB") or "").strip()
     if override:
         return Path(override)
-    try:
-        from hermes_constants import get_default_hermes_root
 
-        root = Path(get_default_hermes_root())
+    if is_cross_profile_sharing_enabled():
+        try:
+            from hermes_constants import get_default_hermes_root
+
+            root = Path(get_default_hermes_root())
+        except Exception:
+            hermes_home = (os.environ.get("HERMES_HOME") or "").strip()
+            if hermes_home:
+                candidate = Path(hermes_home).expanduser()
+                root = candidate.parent.parent if candidate.parent.name == "profiles" else candidate
+            else:
+                root = Path.home() / ".hermes"
+        return root / "writing-studio" / "studio.db"
+
+    try:
+        from hermes_constants import get_hermes_home
+
+        profile_home = Path(get_hermes_home())
     except Exception:
         hermes_home = (os.environ.get("HERMES_HOME") or "").strip()
-        if hermes_home:
-            candidate = Path(hermes_home).expanduser()
-            root = candidate.parent.parent if candidate.parent.name == "profiles" else candidate
-        else:
-            root = Path.home() / ".hermes"
-    return root / "writing-studio" / "studio.db"
+        profile_home = Path(hermes_home).expanduser() if hermes_home else (Path.home() / ".hermes")
+    return profile_home / "writing-studio" / "studio.db"
 
 
 class StudioStorage:

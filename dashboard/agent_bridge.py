@@ -18,10 +18,10 @@ from typing import Any, Iterator, Optional
 
 try:
     from .authority import DocumentAuthority, ScopedBridge, extract_outline, provenance_stats
-    from .storage import StudioStorage, resolve_studio_db_path
+    from .storage import StudioStorage, is_cross_profile_sharing_enabled, resolve_studio_db_path
 except ImportError:  # pragma: no cover - direct sibling import fallback
     from authority import DocumentAuthority, ScopedBridge, extract_outline, provenance_stats
-    from storage import StudioStorage, resolve_studio_db_path
+    from storage import StudioStorage, is_cross_profile_sharing_enabled, resolve_studio_db_path
 
 _POLICY_PATH = Path(__file__).resolve().parent.parent / "policy" / "boundary-policy.json"
 _MAX_CONTEXT_CHARS = 2400
@@ -83,6 +83,12 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             if not focus or not focus.get("doc_id"):
                 return None
 
+            agent_name = active_agent_name()
+            focus_profile = str(focus.get("active_profile") or "").strip()
+            if not is_cross_profile_sharing_enabled():
+                if focus_profile and focus_profile != agent_name:
+                    return None
+
             doc_id = str(focus["doc_id"])
             row, doc_node = authority.get_or_create_document(
                 doc_id, str(focus.get("title") or "Untitled Essay")
@@ -93,8 +99,6 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             handoff_notes = storage.get_handoff_notes(doc_id, limit=6)
             pending = storage.get_pending_approvals(doc_id)
             audits = storage.get_audit_entries(doc_id, limit=5)
-
-            agent_name = active_agent_name()
             pasted_part = f", {stats.get('pastedWords', 0)} pasted ({stats.get('pastedPercent', 0)}%)" if stats.get("pastedWords") else ""
             lines: list[str] = [
                 "<writing_studio_live_context>",
