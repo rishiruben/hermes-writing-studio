@@ -653,7 +653,7 @@ async def transcribe_audio(payload: TranscribeBody, request: Request):
             fwd_headers = {
                 k: v
                 for k, v in request.headers.items()
-                if k.lower() in ("authorization", "cookie", "x-hermes-token", "x-hermes-profile")
+                if k.lower() not in ("content-length", "content-type", "transfer-encoding", "accept-encoding")
             }
             profile_q = (request.query_params.get("profile") or "").strip()
             params = {"profile": profile_q} if profile_q else None
