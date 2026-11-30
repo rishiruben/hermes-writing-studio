@@ -58,6 +58,7 @@ export function useStudioVoice({ onFinalTranscript, lang = 'en-US' }: UseStudioV
   const chunksRef = useRef<Blob[]>([]);
   const streamFinalPromiseRef = useRef<Promise<string | null> | null>(null);
   const activeModeRef = useRef<'none' | 'media' | 'speech'>('none');
+  const streamUnavailableRef = useRef(false);
 
   const hasMedia = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== 'undefined';
   const hasSpeech = Boolean(getSpeechRecognitionCtor());
@@ -210,10 +211,12 @@ export function useStudioVoice({ onFinalTranscript, lang = 'en-US' }: UseStudioV
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
+      let receivedPartial = false;
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as { type?: string; text?: string; transcript?: string };
           if (msg.type === 'partial' && typeof msg.text === 'string') {
+            receivedPartial = true;
             setInterimTranscript(msg.text);
           } else if (msg.type === 'final') {
             settleStreamFinal((msg.transcript ?? '').trim());
@@ -221,6 +224,16 @@ export function useStudioVoice({ onFinalTranscript, lang = 'en-US' }: UseStudioV
           } else if (msg.type === 'error') {
             settleStreamFinal(null);
             ws.close();
+            if (!receivedPartial && hasSpeech && activeModeRef.current === 'media') {
+              streamUnavailableRef.current = true;
+              recorder.onstop = null;
+              try {
+                if (recorder.state !== 'inactive') recorder.stop();
+              } catch {}
+              activeModeRef.current = 'none';
+              teardownMedia();
+              startWebSpeech();
+            }
           }
         } catch {}
       };
@@ -234,7 +247,7 @@ export function useStudioVoice({ onFinalTranscript, lang = 'en-US' }: UseStudioV
       };
 
       wsOpened = await new Promise<boolean>((resolve) => {
-        const timer = window.setTimeout(() => resolve(false), 2000);
+        const timer = window.setTimeout(() => resolve(false), 1000);
         ws.onopen = () => {
           window.clearTimeout(timer);
           resolve(true);
@@ -266,13 +279,27 @@ export function useStudioVoice({ onFinalTranscript, lang = 'en-US' }: UseStudioV
         proc.connect(ctx.destination);
         setEngine('hermes-stream');
       } else {
+        streamUnavailableRef.current = true;
         ws.close();
         wsRef.current = null;
         settleStreamFinal(null);
+        if (hasSpeech) {
+          activeModeRef.current = 'none';
+          teardownMedia();
+          startWebSpeech();
+          return;
+        }
         setEngine('hermes-relay');
       }
     } catch {
+      streamUnavailableRef.current = true;
       settleStreamFinal(null);
+      if (hasSpeech) {
+        activeModeRef.current = 'none';
+        teardownMedia();
+        startWebSpeech();
+        return;
+      }
       setEngine('hermes-relay');
     }
 
@@ -332,7 +359,9 @@ export function useStudioVoice({ onFinalTranscript, lang = 'en-US' }: UseStudioV
 
   const start = useCallback(() => {
     if (isListening || isTranscribing) return;
-    if (hasMedia) {
+    if (hasSpeech && streamUnavailableRef.current) {
+      startWebSpeech();
+    } else if (hasMedia) {
       void startHermesCapture();
     } else if (hasSpeech) {
       startWebSpeech();

@@ -30915,6 +30915,7 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
   const chunksRef = useRef([]);
   const streamFinalPromiseRef = useRef(null);
   const activeModeRef = useRef("none");
+  const streamUnavailableRef = useRef(false);
   const hasMedia = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
   const hasSpeech = Boolean(getSpeechRecognitionCtor());
   const isSupported = hasMedia || hasSpeech;
@@ -31053,10 +31054,12 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
       const ws = new WebSocket(wsUrl);
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
+      let receivedPartial = false;
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data));
           if (msg.type === "partial" && typeof msg.text === "string") {
+            receivedPartial = true;
             setInterimTranscript(msg.text);
           } else if (msg.type === "final") {
             settleStreamFinal((msg.transcript ?? "").trim());
@@ -31064,6 +31067,17 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
           } else if (msg.type === "error") {
             settleStreamFinal(null);
             ws.close();
+            if (!receivedPartial && hasSpeech && activeModeRef.current === "media") {
+              streamUnavailableRef.current = true;
+              recorder.onstop = null;
+              try {
+                if (recorder.state !== "inactive") recorder.stop();
+              } catch {
+              }
+              activeModeRef.current = "none";
+              teardownMedia();
+              startWebSpeech();
+            }
           }
         } catch {
         }
@@ -31075,7 +31089,7 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
         settleStreamFinal(null);
       };
       wsOpened = await new Promise((resolve) => {
-        const timer = window.setTimeout(() => resolve(false), 2e3);
+        const timer = window.setTimeout(() => resolve(false), 1e3);
         ws.onopen = () => {
           window.clearTimeout(timer);
           resolve(true);
@@ -31106,13 +31120,27 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
         proc.connect(ctx.destination);
         setEngine("hermes-stream");
       } else {
+        streamUnavailableRef.current = true;
         ws.close();
         wsRef.current = null;
         settleStreamFinal(null);
+        if (hasSpeech) {
+          activeModeRef.current = "none";
+          teardownMedia();
+          startWebSpeech();
+          return;
+        }
         setEngine("hermes-relay");
       }
     } catch {
+      streamUnavailableRef.current = true;
       settleStreamFinal(null);
+      if (hasSpeech) {
+        activeModeRef.current = "none";
+        teardownMedia();
+        startWebSpeech();
+        return;
+      }
       setEngine("hermes-relay");
     }
     recorder.onstop = async () => {
@@ -31165,7 +31193,9 @@ function useStudioVoice({ onFinalTranscript, lang = "en-US" }) {
   }, [hasSpeech, startWebSpeech, teardownMedia]);
   const start = useCallback(() => {
     if (isListening || isTranscribing) return;
-    if (hasMedia) {
+    if (hasSpeech && streamUnavailableRef.current) {
+      startWebSpeech();
+    } else if (hasMedia) {
       void startHermesCapture();
     } else if (hasSpeech) {
       startWebSpeech();
@@ -31806,12 +31836,13 @@ const StudioEditor = ({
           {
             "aria-live": "polite",
             style: {
-              color: "var(--hws-fg-muted)",
+              color: voice.interimTranscript ? "var(--hws-fg)" : "var(--hws-fg-muted)",
+              fontStyle: voice.interimTranscript ? "italic" : "normal",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap"
             },
-            children: voice.interimTranscript || `Listening (${voice.engine})...`
+            children: voice.interimTranscript || (voice.engine === "hermes-relay" ? "Recording audio for Whisper..." : "Listening live — speak now...")
           }
         )
       ] }) : /* @__PURE__ */ jsx("span", { style: { color: "var(--hws-fg-muted)" }, children: "Dictation saved to human corpus" }) }),

@@ -274,13 +274,15 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                 <span
                   aria-live="polite"
                   style={{
-                    color: 'var(--hws-fg-muted)',
+                    color: voice.interimTranscript ? 'var(--hws-fg)' : 'var(--hws-fg-muted)',
+                    fontStyle: voice.interimTranscript ? 'italic' : 'normal',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {voice.interimTranscript || `Listening (${voice.engine})...`}
+                  {voice.interimTranscript ||
+                    (voice.engine === 'hermes-relay' ? 'Recording audio for Whisper...' : 'Listening live — speak now...')}
                 </span>
               </>
             ) : (
