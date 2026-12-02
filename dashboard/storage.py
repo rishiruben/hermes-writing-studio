@@ -27,22 +27,67 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+PLUGIN_ID = "writing-studio"
+
+# Plugin context bound by register() in the gateway. Its get_config re-reads the ACTIVE profile's
+# config on every call, so it does not matter which profile's load bound it last.
+_CTX: Optional[Any] = None
+
+
+def bind_context(ctx: Any) -> None:
+    global _CTX
+    _CTX = ctx
+
+
+def plugin_setting(key: str, env_name: Optional[str] = None) -> Any:
+    """A per-profile plugin setting: ``plugins.entries.writing-studio.settings.<key>``.
+
+    * Gateway (agent tools, hook): ``ctx.get_config``.
+    * Dashboard backend (no plugin context): the active profile's ``config.yaml`` from
+      ``get_hermes_home()``, read on every call, mirroring what ``ctx.get_config`` reads.
+    * Standalone only (Hermes not importable: CLI, isolated tests): the environment variable.
+
+    Environment variables are process-wide; in a multi-profile gateway they belong to the
+    launch profile, so they are never consulted while Hermes is present.
+    """
+    if _CTX is not None:
+        return _CTX.get_config(key)
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        return os.environ.get(env_name) if env_name else None
+    try:
+        import yaml
+
+        data = yaml.safe_load((Path(get_hermes_home()) / "config.yaml").read_text(encoding="utf-8")) or {}
+    except Exception:
+        return None
+    entry = (((data.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID)) or {}
+    for section in ("settings", "config"):  # "config" is Hermes' legacy settings subtree
+        values = entry.get(section)
+        if isinstance(values, dict) and key in values:
+            return values[key]
+    return None
+
+
 def is_cross_profile_sharing_enabled() -> bool:
-    """Return True only when cross-profile DB/context sharing is explicitly opted in."""
-    raw = (os.environ.get("WRITING_STUDIO_SHARED_PROFILES") or "").strip().lower()
-    return raw in ("1", "true", "yes", "on")
+    """True only when the ``shared_profiles`` plugin setting is explicitly turned on (default off)."""
+    raw = plugin_setting("shared_profiles", "WRITING_STUDIO_SHARED_PROFILES")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def resolve_studio_db_path() -> Path:
     """Resolve the SQLite database path for Writing Studio.
 
-    By default, data is isolated per active Hermes profile via ``get_hermes_home()``.
-    Set ``WRITING_STUDIO_SHARED_PROFILES=1`` to opt in to a shared DB across profiles,
-    or ``HERMES_WRITING_STUDIO_DB`` to specify an explicit path.
+    By default, data is isolated per active Hermes profile via ``get_hermes_home()``. The
+    ``shared_profiles`` plugin setting opts in to one DB shared across profiles; ``db_path``
+    sets an explicit path. Both are per-profile plugin settings, resolved on every call.
     """
-    override = (os.environ.get("HERMES_WRITING_STUDIO_DB") or "").strip()
+    override = str(plugin_setting("db_path", "HERMES_WRITING_STUDIO_DB") or "").strip()
     if override:
-        return Path(override)
+        return Path(override).expanduser()
 
     if is_cross_profile_sharing_enabled():
         try:

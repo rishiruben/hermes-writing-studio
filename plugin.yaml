@@ -4,11 +4,19 @@ kind: standalone
 version: 0.1.0
 author: rishiruben
 description: >
-  Long-form writing canvas for Hermes Desktop with live cross-profile agent
-  collaboration, real-time voice dictation corpus tracking, scoped agent
-  authority, and non-overridable AIP/0.1 AI Provenance formatting.
+  Long-form writing canvas for Hermes Desktop with live agent co-writing,
+  Hermes-native voice dictation tracked as human authorship, scoped agent
+  authority, and non-overridable AIP/0.1 AI Provenance formatting. Storage is
+  isolated per profile; cross-profile sharing is an opt-in setting.
 requires_hermes: ">=0.21.6"
 requires_env: []
+config_schema:
+  shared_profiles:
+    type: bool
+    description: "Share documents and live context across Hermes profiles (default: off, each profile isolated)"
+  db_path:
+    type: str
+    description: "Explicit Writing Studio database path for this profile (default: <profile home>/writing-studio/studio.db)"
 provides_tools:
   - writing_studio_get_active
   - writing_studio_list_documents

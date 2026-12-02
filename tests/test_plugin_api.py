@@ -31,6 +31,15 @@ def _load_api_module():
     return mod
 
 
+def _write_plugin_settings(home: Path, **settings) -> None:
+    """Per-profile plugin settings, exactly where Hermes keeps them (plugins.entries.<id>.settings)."""
+    import yaml
+
+    home.mkdir(parents=True, exist_ok=True)
+    cfg = {"plugins": {"entries": {"writing-studio": {"settings": settings}}}} if settings else {}
+    (home / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
 class TestWritingStudioPluginApi(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -42,7 +51,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         mem_dir.mkdir(exist_ok=True)
         (mem_dir / "style.md").write_text("Prefer crisp active prose.", encoding="utf-8")
 
-        os.environ["HERMES_WRITING_STUDIO_DB"] = str(self.db_path)
+        _write_plugin_settings(self.hermes_home, db_path=str(self.db_path))
         os.environ["HERMES_HOME"] = str(self.hermes_home)
 
         self.api_mod = _load_api_module()
@@ -56,7 +65,6 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         for storage, _, _ in self.api_mod._STORES.values():
             storage.close()
         self.api_mod._STORES.clear()
-        os.environ.pop("HERMES_WRITING_STUDIO_DB", None)
         os.environ.pop("HERMES_HOME", None)
         self.tmp.cleanup()
 
@@ -415,6 +423,10 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         storage, _, _ = self.api_mod._runtime()
         fp_before = storage.get_sync_fingerprint()
 
+        # Both agent profiles point at the same database via their own per-profile db_path setting
+        for profile in ("noctowl", "alakazam"):
+            _write_plugin_settings(self.hermes_home / "profiles" / profile, db_path=str(self.db_path))
+
         # First agent (noctowl) inserts prose and leaves a handoff note
         os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "noctowl")
         insert_res = json.loads(
@@ -430,12 +442,14 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertNotEqual(storage.get_sync_fingerprint(), fp_before)
 
         # Default (profile isolation): a different profile does NOT receive profile A's focus context
-        os.environ.pop("WRITING_STUDIO_SHARED_PROFILES", None)
+        os.environ["WRITING_STUDIO_SHARED_PROFILES"] = "1"  # process env must NOT enable sharing
         os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "alakazam")
         self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Continue this draft."))
+        os.environ.pop("WRITING_STUDIO_SHARED_PROFILES", None)
 
-        # When WRITING_STUDIO_SHARED_PROFILES=1 is explicitly opted in, second profile gets handoff context
-        os.environ["WRITING_STUDIO_SHARED_PROFILES"] = "1"
+        # When both profiles opt in via the shared_profiles plugin setting, the second gets handoff context
+        for profile in ("noctowl", "alakazam"):
+            _write_plugin_settings(self.hermes_home / "profiles" / profile, shared_profiles=True, db_path=str(self.db_path))
         try:
             os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "noctowl")
             self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "On Agent Memory"})
@@ -497,7 +511,8 @@ class TestWritingStudioPluginApi(unittest.TestCase):
             self.assertEqual(del_res.status_code, 200)
             self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Unrelated chat"))
         finally:
-            os.environ.pop("WRITING_STUDIO_SHARED_PROFILES", None)
+            for profile in ("noctowl", "alakazam"):
+                _write_plugin_settings(self.hermes_home / "profiles" / profile)
 
     def test_concurrent_plugin_api_sibling_imports(self) -> None:
         for name in list(sys.modules):
@@ -593,6 +608,48 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertEqual(r.status_code, 503)
         self.assertIn("HTTP 404", r.json()["detail"])
         self.assertEqual(attempts, [])
+
+    # --- export writes are confined to a plausible save-dialog pick (review of c63c4010) ---
+
+    def _export(self, path: str, fmt: str = "markdown"):
+        doc_id = "doc_export_confine"
+        self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "Export Me"})
+        return self.client.post(f"/api/plugins/writing-studio/documents/{doc_id}/export",
+                                json={"format": fmt, "outputPath": path})
+
+    def test_export_writes_to_a_valid_picked_path(self) -> None:
+        out = Path(self.tmp.name) / "exports"
+        out.mkdir()
+        r = self._export(str(out / "draft.md"))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue((out / "draft.md").is_file())
+
+    def test_export_refuses_paths_outside_the_rules(self) -> None:
+        out = Path(self.tmp.name) / "exports"
+        out.mkdir()
+        (out / "real.md").write_text("x", encoding="utf-8")
+        (out / "link.md").symlink_to(out / "real.md")
+        (out / "folder.md").mkdir()
+        bad = {
+            "wrong extension": str(out / "evil.sh"),
+            "no extension": str(out / ".bashrc"),
+            "relative": "draft.md",
+            "missing folder": str(out / "new" / "deep" / "draft.md"),
+            "symlink": str(out / "link.md"),
+            "directory": str(out / "folder.md"),
+            "inside hermes home": str(self.hermes_home / "notes.md"),
+        }
+        for why, path in bad.items():
+            with self.subTest(why=why):
+                self.assertEqual(self._export(path).status_code, 400)
+        self.assertFalse((out / "new").exists())  # no directory creation
+        self.assertEqual((out / "real.md").read_text(encoding="utf-8"), "x")  # symlink target untouched
+
+    def test_export_extension_must_match_format(self) -> None:
+        out = Path(self.tmp.name) / "exports"
+        out.mkdir()
+        self.assertEqual(self._export(str(out / "draft.md"), fmt="html").status_code, 400)
+        self.assertEqual(self._export(str(out / "draft.html"), fmt="html").status_code, 200)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,12 @@
 """Hermes Writing Studio directory-plugin entrypoint.
 
 Registers:
-- Cross-profile agent tools (`writing_studio_*`) backed by shared SQLite WAL storage
-  and `DocumentAuthority` (`AIP/0.1` provenance + scoped boundary enforcement).
-- The `pre_llm_call` live handoff hook so any active agent immediately sees the
-  open Writing Studio draft, selection, dictated ideas, and cross-agent notes.
+- Agent tools (`writing_studio_*`) backed by per-profile SQLite WAL storage and
+  `DocumentAuthority` (`AIP/0.1` provenance + scoped boundary enforcement). Storage is
+  isolated per Hermes profile; sharing across profiles is an opt-in plugin setting
+  (`shared_profiles`, default off).
+- The `pre_llm_call` live context hook so the active agent sees the open Writing Studio
+  draft, selection, dictated ideas and handoff notes for its own profile.
 - The bundled `writing-studio` skill (`skills/writing-studio/SKILL.md`).
 
 REST and WebSocket endpoints for the Hermes Desktop canvas live in
@@ -26,6 +28,9 @@ def register(ctx: Any) -> None:
         return
 
     from .dashboard.agent_bridge import TOOL_SPECS, on_pre_llm_call
+    from .dashboard.storage import bind_context
+
+    bind_context(ctx)  # per-profile plugin settings come from ctx.get_config
 
     for name, description, schema, handler, emoji in TOOL_SPECS:
         ctx.register_tool(
@@ -46,7 +51,7 @@ def register(ctx: Any) -> None:
             path=_SKILL_MD,
             description=(
                 "Live co-writing inside Hermes Desktop's Writing Studio with AIP/0.1 "
-                "provenance and seamless cross-agent handoff notes."
+                "provenance and handoff notes between agents."
             ),
         )
 

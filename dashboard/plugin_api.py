@@ -539,6 +539,49 @@ def verify_audit():
     return storage.verify_audit_log()
 
 
+_EXPORT_SUFFIXES = {"markdown": {".md", ".markdown"}, "html": {".html", ".htm"}, "docx": {".docx"}}
+
+
+def _export_target(raw_path: str, fmt: str) -> Path:
+    """Confine export writes to a plausible save-dialog pick.
+
+    Only an absolute path whose extension matches the export format, inside a folder that
+    already exists (no directory creation), never a symlink or non-regular file, and never
+    under the Hermes home (configs and secrets live there). Anything else is refused, and the
+    Desktop client falls back to streaming the file back for a browser download.
+    """
+    if "\x00" in raw_path:
+        raise HTTPException(status_code=400, detail="Invalid export path")
+    target = Path(raw_path).expanduser()
+    if not target.is_absolute():
+        raise HTTPException(status_code=400, detail="Export path must be absolute")
+    kind = "markdown" if fmt in ("md", "markdown") else fmt
+    if target.suffix.lower() not in _EXPORT_SUFFIXES.get(kind, set()):
+        raise HTTPException(status_code=400, detail=f"Export path must end in {', '.join(sorted(_EXPORT_SUFFIXES.get(kind, set())))}")
+    if not target.parent.is_dir():
+        raise HTTPException(status_code=400, detail="Export folder does not exist")
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise HTTPException(status_code=400, detail="Export path must be a regular file")
+    resolved = target.parent.resolve() / target.name
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        hermes_root = Path(get_default_hermes_root()).resolve()
+    except Exception:
+        hermes_root = (Path.home() / ".hermes").resolve()
+    if resolved == hermes_root or hermes_root in resolved.parents:
+        raise HTTPException(status_code=400, detail="Export path may not be inside the Hermes home")
+    return resolved
+
+
+def _write_export(path: Path, data: bytes) -> None:
+    """Write without following a symlink planted after validation (O_NOFOLLOW)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
 @router.post("/documents/{doc_id}/export")
 def export_document(doc_id: str, payload: ExportBody):
     storage, authority, _ = _runtime()
@@ -563,10 +606,12 @@ def export_document(doc_id: str, payload: ExportBody):
 
     content = exported["content"]
     if payload.outputPath:
-        out_path = Path(payload.outputPath).expanduser()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path = _export_target(payload.outputPath, fmt)
         raw_bytes = content if isinstance(content, (bytes, bytearray)) else str(content).encode("utf-8")
-        out_path.write_bytes(raw_bytes)
+        try:
+            _write_export(out_path, bytes(raw_bytes))
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"Could not write export: {exc.strerror or exc}") from exc
         return {
             "ok": True,
             "path": str(out_path),

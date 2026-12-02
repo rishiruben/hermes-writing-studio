@@ -1,10 +1,9 @@
 """Agent bridge for Hermes Writing Studio.
 
-Exposes cross-profile agent tools (`writing_studio_*`) and the `pre_llm_call`
-context-injection hook so any active Hermes agent profile
-can directly inspect and co-write inside the live Writing Studio canvas while
-preserving human edits, enforcing AIP/0.1 provenance, and handing off shared
-editorial context cleanly when the user switches agents mid-draft.
+Exposes the agent tools (`writing_studio_*`) and the `pre_llm_call` context-injection
+hook so the active Hermes agent can inspect and co-write inside the live Writing Studio
+canvas while preserving human edits and enforcing AIP/0.1 provenance. Data is per
+profile; handoff context crosses profiles only when the `shared_profiles` setting is on.
 """
 
 from __future__ import annotations
@@ -446,7 +445,7 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
     ),
     (
         "writing_studio_list_documents",
-        "List all drafts stored in the shared cross-profile Writing Studio workspace.",
+        "List the drafts in this profile's Writing Studio workspace (shared across profiles only when the shared_profiles setting is on).",
         {
             "name": "writing_studio_list_documents",
             "description": "List all Writing Studio documents and mark which document is currently open on screen.",
