@@ -282,7 +282,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                   }}
                 >
                   {voice.interimTranscript ||
-                    (voice.engine === 'hermes-relay' ? 'Recording audio for Whisper...' : 'Listening live — speak now...')}
+                    (voice.engine === 'hermes-relay' ? 'Recording audio for transcription...' : 'Listening live — speak now...')}
                 </span>
               </>
             ) : (

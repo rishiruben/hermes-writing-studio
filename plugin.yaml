@@ -8,8 +8,7 @@ description: >
   collaboration, real-time voice dictation corpus tracking, scoped agent
   authority, and non-overridable AIP/0.1 AI Provenance formatting.
 requires_hermes: ">=0.21.6"
-requires_env:
-  - OPENAI_API_KEY
+requires_env: []
 provides_tools:
   - writing_studio_get_active
   - writing_studio_list_documents

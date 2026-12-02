@@ -31826,7 +31826,7 @@ const StudioEditor = ({
               textOverflow: "ellipsis",
               whiteSpace: "nowrap"
             },
-            children: voice.interimTranscript || (voice.engine === "hermes-relay" ? "Recording audio for Whisper..." : "Listening live — speak now...")
+            children: voice.interimTranscript || (voice.engine === "hermes-relay" ? "Recording audio for transcription..." : "Listening live — speak now...")
           }
         )
       ] }) : /* @__PURE__ */ jsx("span", { style: { color: "var(--hws-fg-muted)" }, children: "Dictation saved to human corpus" }) }),

@@ -12,8 +12,6 @@ import os
 import sys
 import threading
 import types
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -76,19 +74,6 @@ export_docx = _exporter_mod.export_docx
 
 router = APIRouter()
 
-_AUDIO_MIME_EXTENSIONS = {
-    "audio/aac": ".aac",
-    "audio/flac": ".flac",
-    "audio/m4a": ".m4a",
-    "audio/mp3": ".mp3",
-    "audio/mp4": ".mp4",
-    "audio/mpeg": ".mp3",
-    "audio/ogg": ".ogg",
-    "audio/wav": ".wav",
-    "audio/wave": ".wav",
-    "audio/webm": ".webm",
-    "video/webm": ".webm",
-}
 _MAX_AUDIO_BYTES = 25 * 1024 * 1024
 
 _STORES: dict[str, tuple[Any, Any, Any]] = {}
@@ -161,15 +146,6 @@ def _ws_upgrade_authorized(ws: WebSocket) -> bool:
             if not token or not hmac.compare_digest(token, expected):
                 return False
     return True
-
-
-def _get_secret(name: str) -> str:
-    """Resolve a profile-scoped secret via Hermes' public ``agent.secret_scope.get_secret``."""
-    try:
-        from agent.secret_scope import get_secret
-    except ImportError:
-        return (os.environ.get(name) or "").strip()
-    return (get_secret(name) or "").strip()
 
 
 # --- Request models ---
@@ -646,6 +622,7 @@ async def transcribe_audio(payload: TranscribeBody, request: Request):
         getattr(r, "path", None) == "/api/audio/transcribe" and "POST" in (getattr(r, "methods", None) or set())
         for r in getattr(request.app, "routes", ())
     )
+    unavailable = "Hermes speech-to-text route not found (needs Hermes with /api/audio/transcribe)"
     if has_native_audio:
         try:
             import httpx
@@ -670,7 +647,9 @@ async def transcribe_audio(payload: TranscribeBody, request: Request):
                 )
             if resp.status_code == 200:
                 return resp.json()
-            if resp.status_code not in (401, 403, 404):
+            if resp.status_code in (401, 403, 404):
+                unavailable = f"Hermes speech-to-text is not available (HTTP {resp.status_code})"
+            else:
                 detail = resp.text[:300]
                 try:
                     j = resp.json()
@@ -680,63 +659,12 @@ async def transcribe_audio(payload: TranscribeBody, request: Request):
                 raise HTTPException(status_code=resp.status_code, detail=detail)
         except HTTPException:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            unavailable = f"Hermes speech-to-text failed: {type(exc).__name__}"
 
-    ext = _AUDIO_MIME_EXTENSIONS.get(mime_type, ".webm")
-    api_key = _get_secret("OPENAI_API_KEY")
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Voice transcription requires Hermes STT or OPENAI_API_KEY.",
-        )
-
-    base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
-    model = (os.environ.get("HERMES_STT_MODEL") or "whisper-1").strip() or "whisper-1"
-
-    def _post_whisper() -> dict[str, Any]:
-        boundary = f"----HermesWritingStudio{uuid.uuid4().hex}"
-        crlf = b"\r\n"
-        body = (
-            b"--" + boundary.encode() + crlf
-            + f'Content-Disposition: form-data; name="model"{crlf.decode()}{crlf.decode()}{model}'.encode()
-            + crlf
-            + b"--" + boundary.encode() + crlf
-            + (
-                f'Content-Disposition: form-data; name="file"; filename="recording{ext}"{crlf.decode()}'
-                f"Content-Type: {mime_type or 'audio/webm'}{crlf.decode()}{crlf.decode()}"
-            ).encode()
-            + audio_bytes
-            + crlf
-            + b"--" + boundary.encode() + b"--" + crlf
-        )
-        req = urllib.request.Request(
-            f"{base_url}/audio/transcriptions",
-            data=body,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-            raise RuntimeError(f"STT HTTP {exc.code}: {detail}") from exc
-
-    try:
-        result = await asyncio.to_thread(_post_whisper)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    transcript = str(result.get("text") or "").strip()
-    return {
-        "ok": True,
-        "transcript": transcript,
-        "provider": "openai-whisper",
-    }
+    # Transcription is Hermes-only: no third-party fallback, so no API key or audio ever leaves
+    # through this plugin. Configure speech-to-text in Hermes to enable dictation.
+    raise HTTPException(status_code=503, detail=f"{unavailable}. Configure speech-to-text in Hermes to use dictation.")
 
 
 @router.websocket("/events")

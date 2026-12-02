@@ -532,5 +532,67 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertEqual(len(loaded), 8)
 
 
+    # --- dictation is Hermes-only (review of c63c4010, item 1) ---
+
+    _AUDIO = "data:audio/webm;base64," + base64.b64encode(b"\x1aE\xdf\xa3fake-webm-audio").decode()
+
+    def _no_network(self):
+        """Patch socket connect so any outbound connection attempt is recorded and refused."""
+        import socket
+        from unittest import mock
+
+        attempts = []
+
+        def refuse(sock, address, *a, **k):
+            attempts.append(address)
+            raise OSError("network disabled in test")
+
+        return attempts, mock.patch.object(socket.socket, "connect", refuse)
+
+    def test_transcribe_without_hermes_stt_is_503_and_never_calls_out(self) -> None:
+        attempts, patch = self._no_network()
+        os.environ["OPENAI_API_KEY"] = "sk-test-should-never-be-used"
+        try:
+            with patch:
+                r = self.client.post("/api/plugins/writing-studio/audio/transcribe",
+                                     json={"data_url": self._AUDIO, "mime_type": "audio/webm"})
+        finally:
+            os.environ.pop("OPENAI_API_KEY", None)
+        self.assertEqual(r.status_code, 503)
+        self.assertIn("Hermes", r.json()["detail"])
+        self.assertEqual(attempts, [])  # no third-party request, with or without a key present
+
+    def _client_with_native(self, status: int, body: dict) -> TestClient:
+        from fastapi.responses import JSONResponse
+
+        app = FastAPI()
+
+        @app.post("/api/audio/transcribe")
+        async def native(_payload: dict):  # stands in for Hermes' own STT route
+            return JSONResponse(body, status_code=status)
+
+        app.include_router(self.api_mod.router, prefix="/api/plugins/writing-studio")
+        return TestClient(app)
+
+    def test_transcribe_uses_hermes_native_stt(self) -> None:
+        client = self._client_with_native(200, {"ok": True, "transcript": "hello world", "provider": "hermes"})
+        attempts, patch = self._no_network()
+        with patch:
+            r = client.post("/api/plugins/writing-studio/audio/transcribe",
+                            json={"data_url": self._AUDIO, "mime_type": "audio/webm"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["transcript"], "hello world")
+        self.assertEqual(attempts, [])
+
+    def test_transcribe_native_unavailable_is_503_not_a_fallback(self) -> None:
+        client = self._client_with_native(404, {"detail": "no stt configured"})
+        attempts, patch = self._no_network()
+        with patch:
+            r = client.post("/api/plugins/writing-studio/audio/transcribe",
+                            json={"data_url": self._AUDIO, "mime_type": "audio/webm"})
+        self.assertEqual(r.status_code, 503)
+        self.assertIn("HTTP 404", r.json()["detail"])
+        self.assertEqual(attempts, [])
+
 if __name__ == "__main__":
     unittest.main()
