@@ -27,17 +27,31 @@ _POLICY_PATH = Path(__file__).resolve().parent.parent / "policy" / "boundary-pol
 _MAX_CONTEXT_CHARS = 2400
 
 
+def _active_hermes_home() -> Optional[Path]:
+    """The ACTIVE profile's home, resolved on every call.
+
+    Inside Hermes this is ``hermes_constants.get_hermes_home()``: one gateway process serves every
+    profile, and ``HERMES_HOME`` / ``HERMES_PROFILE`` in ``os.environ`` hold the launch profile's
+    values, so the environment is never consulted there. Standalone (tests, CLI) only, fall back to
+    ``HERMES_HOME``.
+    """
+    try:
+        from hermes_constants import get_hermes_home  # type: ignore
+    except ImportError:
+        raw = (os.environ.get("HERMES_HOME") or "").strip()
+        return Path(raw).expanduser() if raw else None
+    return Path(get_hermes_home())
+
+
 def active_agent_name() -> str:
-    """Resolve the active Hermes profile/agent name for attribution."""
-    profile_env = (os.environ.get("HERMES_PROFILE") or "").strip()
-    if profile_env:
-        return profile_env
-    hermes_home = (os.environ.get("HERMES_HOME") or "").strip()
-    if hermes_home:
-        p = Path(hermes_home).expanduser()
-        if p.parent.name == "profiles" and p.name:
-            return p.name
-    return "hermes"
+    """The active Hermes profile name, for attribution and the focus check.
+
+    The ``profiles/<name>`` segment of the active profile's home, else ``"default"``.
+    """
+    home = _active_hermes_home()
+    if home is not None and home.parent.name == "profiles" and home.name:
+        return home.name
+    return "default"
 
 
 @contextmanager
