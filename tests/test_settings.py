@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -12,6 +13,22 @@ from pathlib import Path
 from unittest import mock
 
 DASHBOARD = Path(__file__).resolve().parent.parent / "dashboard"
+
+
+def _importable(name: str) -> bool:
+    try:
+        importlib.import_module(name)
+    except ImportError:
+        return False
+    return True
+
+
+# storage.plugin_setting parses config.yaml with core's hermes_yaml (PyYAML only as a fallback).
+# Without either, it raises by design, so tests that read config.yaml skip instead of erroring.
+HAS_HERMES_YAML = _importable("hermes_yaml")
+HAS_YAML_PARSER = HAS_HERMES_YAML or _importable("yaml")
+needs_yaml_parser = unittest.skipUnless(
+    HAS_YAML_PARSER, "needs Hermes' hermes_yaml (put the hermes-agent checkout on PYTHONPATH) or PyYAML")
 
 
 def _load_storage():
@@ -58,6 +75,7 @@ class TestPluginSettings(unittest.TestCase):
         storage.bind_context(None)
         self.tmp.cleanup()
 
+    @needs_yaml_parser
     def test_reads_active_profile_config_and_ignores_environment(self):
         a, b = self.root / "profiles" / "noctowl", self.root / "profiles" / "alakazam"
         _write(a, shared_profiles=True, db_path=str(self.root / "a.db"))
@@ -71,6 +89,7 @@ class TestPluginSettings(unittest.TestCase):
             self.assertFalse(storage.is_cross_profile_sharing_enabled())
             self.assertEqual(storage.resolve_studio_db_path(), b / "writing-studio" / "studio.db")
 
+    @needs_yaml_parser
     def test_settings_are_re_read_on_every_call(self):
         home = self.root / "profiles" / "noctowl"
         _write(home, shared_profiles=False)
@@ -79,6 +98,7 @@ class TestPluginSettings(unittest.TestCase):
             _write(home, shared_profiles=True)
             self.assertTrue(storage.is_cross_profile_sharing_enabled())
 
+    @needs_yaml_parser
     def test_shared_db_lives_under_the_hermes_root(self):
         home = self.root / "profiles" / "noctowl"
         _write(home, shared_profiles=True)
@@ -103,6 +123,7 @@ class TestPluginSettings(unittest.TestCase):
 
     # --- Dashboard backend: settings must survive without PyYAML (review of c35e8de9) ---
 
+    @unittest.skipUnless(HAS_HERMES_YAML, "needs Hermes' hermes_yaml (put the hermes-agent checkout on PYTHONPATH)")
     def test_dashboard_reads_settings_without_pyyaml(self):
         """The dashboard backend has no plugin context and no PyYAML; core's hermes_yaml covers it."""
         home = self.root / "profiles" / "noctowl"
@@ -112,6 +133,7 @@ class TestPluginSettings(unittest.TestCase):
             self.assertTrue(storage.is_cross_profile_sharing_enabled())
             self.assertEqual(storage.resolve_studio_db_path(), db)
 
+    @needs_yaml_parser
     def test_yaml_1_1_on_is_a_true_shared_profiles(self):
         home = self.root / "profiles" / "noctowl"
         (home / "config.yaml").parent.mkdir(parents=True, exist_ok=True)

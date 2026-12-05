@@ -44,16 +44,18 @@ def _load_config_yaml(text: str) -> Any:
 
     Core's ``hermes_yaml`` (ruamel, YAML 1.1 policy) is what the gateway and
     ``hermes_cli.config`` use, so it is the parser here too; the Desktop canvas and the agent
-    tools then read the same settings and open the same database. PyYAML is not shipped by
-    Hermes, so it is only a declared-nowhere fallback for standalone installs — and when
-    neither parser is importable this raises instead of returning ``None``, because silently
-    dropping ``shared_profiles`` / ``db_path`` splits the writer onto a second database.
+    tools then read the same settings and open the same database. ``hermes_yaml`` ships with
+    every Hermes this plugin supports (``requires_hermes: ">=0.21.6"``); PyYAML, which Hermes
+    does not ship, is only a last-resort fallback for older cores. Standalone mode (no Hermes)
+    never gets here: it reads environment variables. When neither parser is importable this
+    raises instead of returning ``None``, because silently dropping ``shared_profiles`` /
+    ``db_path`` splits the writer onto a second database.
     """
     try:
         from hermes_yaml import safe_load
     except ImportError:
         try:
-            from yaml import safe_load  # standalone installs only; Hermes never ships PyYAML
+            from yaml import safe_load  # pre-0.21.6 cores only; Hermes never ships PyYAML
         except ImportError as exc:  # pragma: no cover - exercised by the settings tests
             raise RuntimeError(
                 "Writing Studio cannot read the profile config.yaml: neither Hermes' hermes_yaml "

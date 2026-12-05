@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import importlib.util
 import io
 import json
@@ -20,6 +21,22 @@ from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 API_PATH = PLUGIN_DIR / "dashboard" / "plugin_api.py"
+
+
+def _importable(name: str) -> bool:
+    try:
+        importlib.import_module(name)
+    except ImportError:
+        return False
+    return True
+
+
+# storage.plugin_setting parses config.yaml with core's hermes_yaml (PyYAML only as a fallback).
+# Without either, it raises by design, so tests that read config.yaml skip instead of erroring.
+HAS_HERMES_YAML = _importable("hermes_yaml")
+HAS_YAML_PARSER = HAS_HERMES_YAML or _importable("yaml")
+needs_yaml_parser = unittest.skipUnless(
+    HAS_YAML_PARSER, "needs Hermes' hermes_yaml (put the hermes-agent checkout on PYTHONPATH) or PyYAML")
 
 
 def _load_api_module():
@@ -72,6 +89,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         os.environ.pop("HERMES_HOME", None)
         self.tmp.cleanup()
 
+    @needs_yaml_parser
     def test_health_and_context(self) -> None:
         r = self.client.get("/api/plugins/writing-studio/health")
         self.assertEqual(r.status_code, 200)
@@ -85,6 +103,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertEqual(body["memories"]["count"], 1)
         self.assertEqual(body["policy"]["replaceLargeThresholdChars"], 800)
 
+    @needs_yaml_parser
     def test_dictation_corpus_and_provenance_classification(self) -> None:
         created = self.client.post("/api/plugins/writing-studio/documents", json={"title": "Essay"})
         self.assertEqual(created.status_code, 200)
@@ -134,6 +153,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         human_inlines = [n for n in last_para_inlines if not any(m.get("type") == "aiProvenance" for m in n.get("marks", []))]
         self.assertTrue(any("cryptographic provenance" in n["text"] for n in human_inlines))
 
+    @needs_yaml_parser
     def test_anti_laundering_and_preserve_user_edits(self) -> None:
         doc_id = "doc_guard"
         self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "Guard Test"})
@@ -184,6 +204,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         )
         self.assertTrue(allowed.json()["ok"])
 
+    @needs_yaml_parser
     def test_voice_reframed_and_pasted_provenance(self) -> None:
         doc_id = "doc_three_tier"
         self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "Three Tier"})
@@ -255,6 +276,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertIn('data-human-reframed="true"', md_exp["content"])
         self.assertIn('data-pasted="true"', md_exp["content"])
 
+    @needs_yaml_parser
     def test_large_replace_approval_and_hash_chained_audit(self) -> None:
         doc_id = "doc_gate"
         self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "Gate Test"})
@@ -296,6 +318,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertTrue(audit["verification"]["valid"])
         self.assertGreaterEqual(audit["verification"]["checked"], 3)
 
+    @needs_yaml_parser
     def test_exports_markdown_html_and_docx(self) -> None:
         doc_id = "doc_export"
         self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "My Book Chapter"})
@@ -402,6 +425,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertIn("pre_llm_call", fake.hooks)
         self.assertIn("writing-studio", fake.skills)
 
+    @needs_yaml_parser
     def test_focus_handoff_and_cross_agent_switch_context(self) -> None:
         from dashboard import agent_bridge
 
@@ -621,6 +645,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         return self.client.post(f"/api/plugins/writing-studio/documents/{doc_id}/export",
                                 json={"format": fmt, "outputPath": path})
 
+    @needs_yaml_parser
     def test_export_writes_to_a_valid_picked_path(self) -> None:
         out = Path(self.tmp.name) / "exports"
         out.mkdir()
@@ -628,6 +653,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertTrue((out / "draft.md").is_file())
 
+    @needs_yaml_parser
     def test_export_refuses_paths_outside_the_rules(self) -> None:
         out = Path(self.tmp.name) / "exports"
         out.mkdir()
@@ -649,6 +675,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertFalse((out / "new").exists())  # no directory creation
         self.assertEqual((out / "real.md").read_text(encoding="utf-8"), "x")  # symlink target untouched
 
+    @needs_yaml_parser
     def test_export_extension_must_match_format(self) -> None:
         out = Path(self.tmp.name) / "exports"
         out.mkdir()
