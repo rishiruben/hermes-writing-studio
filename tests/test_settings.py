@@ -11,8 +11,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import yaml
-
 DASHBOARD = Path(__file__).resolve().parent.parent / "dashboard"
 
 
@@ -26,10 +24,18 @@ def _load_storage():
 storage = _load_storage()
 
 
+def _yaml_scalar(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return f'"{value}"'
+
+
 def _write(home: Path, **settings) -> None:
+    """Write a profile config.yaml without any YAML library (PyYAML is not shipped by Hermes)."""
     home.mkdir(parents=True, exist_ok=True)
-    (home / "config.yaml").write_text(
-        yaml.safe_dump({"plugins": {"entries": {"writing-studio": {"settings": settings}}}}), encoding="utf-8")
+    lines = ["plugins:", "  entries:", "    writing-studio:", "      settings:"] if settings else []
+    lines += [f"        {key}: {_yaml_scalar(value)}" for key, value in settings.items()]
+    (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class _Hermes:
@@ -94,6 +100,34 @@ class TestPluginSettings(unittest.TestCase):
                                              "WRITING_STUDIO_SHARED_PROFILES": "yes"}):
             self.assertEqual(storage.resolve_studio_db_path(), self.root / "standalone.db")
             self.assertTrue(storage.is_cross_profile_sharing_enabled())
+
+    # --- Dashboard backend: settings must survive without PyYAML (review of c35e8de9) ---
+
+    def test_dashboard_reads_settings_without_pyyaml(self):
+        """The dashboard backend has no plugin context and no PyYAML; core's hermes_yaml covers it."""
+        home = self.root / "profiles" / "noctowl"
+        db = self.root / "shared.db"
+        _write(home, shared_profiles=True, db_path=str(db))
+        with mock.patch.dict(sys.modules, {"hermes_constants": _Hermes(home).module, "yaml": None}):
+            self.assertTrue(storage.is_cross_profile_sharing_enabled())
+            self.assertEqual(storage.resolve_studio_db_path(), db)
+
+    def test_yaml_1_1_on_is_a_true_shared_profiles(self):
+        home = self.root / "profiles" / "noctowl"
+        (home / "config.yaml").parent.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(
+            "plugins:\n  entries:\n    writing-studio:\n      settings:\n        shared_profiles: on\n",
+            encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"hermes_constants": _Hermes(home).module}):
+            self.assertTrue(storage.is_cross_profile_sharing_enabled())
+
+    def test_missing_yaml_parser_raises_instead_of_dropping_settings(self):
+        home = self.root / "profiles" / "noctowl"
+        _write(home, db_path=str(self.root / "a.db"))
+        with mock.patch.dict(sys.modules, {"hermes_constants": _Hermes(home).module,
+                                           "hermes_yaml": None, "yaml": None}):
+            with self.assertRaises(RuntimeError):
+                storage.resolve_studio_db_path()
 
 
 if __name__ == "__main__":

@@ -32,12 +32,16 @@ def _load_api_module():
 
 
 def _write_plugin_settings(home: Path, **settings) -> None:
-    """Per-profile plugin settings, exactly where Hermes keeps them (plugins.entries.<id>.settings)."""
-    import yaml
+    """Per-profile plugin settings, exactly where Hermes keeps them (plugins.entries.<id>.settings).
 
+    Written as literal YAML: Hermes does not ship PyYAML, so the tests must not need it either.
+    """
     home.mkdir(parents=True, exist_ok=True)
-    cfg = {"plugins": {"entries": {"writing-studio": {"settings": settings}}}} if settings else {}
-    (home / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    lines = ["plugins:", "  entries:", "    writing-studio:", "      settings:"] if settings else []
+    for key, value in settings.items():
+        scalar = ("true" if value else "false") if isinstance(value, bool) else f'"{value}"'
+        lines.append(f"        {key}: {scalar}")
+    (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class TestWritingStudioPluginApi(unittest.TestCase):

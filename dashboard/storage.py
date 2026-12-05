@@ -39,6 +39,30 @@ def bind_context(ctx: Any) -> None:
     _CTX = ctx
 
 
+def _load_config_yaml(text: str) -> Any:
+    """Parse a ``config.yaml`` document the way Hermes core does.
+
+    Core's ``hermes_yaml`` (ruamel, YAML 1.1 policy) is what the gateway and
+    ``hermes_cli.config`` use, so it is the parser here too; the Desktop canvas and the agent
+    tools then read the same settings and open the same database. PyYAML is not shipped by
+    Hermes, so it is only a declared-nowhere fallback for standalone installs — and when
+    neither parser is importable this raises instead of returning ``None``, because silently
+    dropping ``shared_profiles`` / ``db_path`` splits the writer onto a second database.
+    """
+    try:
+        from hermes_yaml import safe_load
+    except ImportError:
+        try:
+            from yaml import safe_load  # standalone installs only; Hermes never ships PyYAML
+        except ImportError as exc:  # pragma: no cover - exercised by the settings tests
+            raise RuntimeError(
+                "Writing Studio cannot read the profile config.yaml: neither Hermes' hermes_yaml "
+                "nor PyYAML is importable, so plugins.entries.writing-studio.* settings would be "
+                "ignored. Run inside Hermes, or install PyYAML for a standalone deployment."
+            ) from exc
+    return safe_load(text)
+
+
 def plugin_setting(key: str, env_name: Optional[str] = None) -> Any:
     """A per-profile plugin setting: ``plugins.entries.writing-studio.settings.<key>``.
 
@@ -57,11 +81,10 @@ def plugin_setting(key: str, env_name: Optional[str] = None) -> Any:
     except ImportError:
         return os.environ.get(env_name) if env_name else None
     try:
-        import yaml
-
-        data = yaml.safe_load((Path(get_hermes_home()) / "config.yaml").read_text(encoding="utf-8")) or {}
-    except Exception:
+        text = (Path(get_hermes_home()) / "config.yaml").read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
+    data = _load_config_yaml(text) or {}
     entry = (((data.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID)) or {}
     for section in ("settings", "config"):  # "config" is Hermes' legacy settings subtree
         values = entry.get(section)
