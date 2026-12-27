@@ -830,10 +830,13 @@ class ScopedBridge:
             for idx, chunk in enumerate(parts):
                 if chunk:
                     if span.origin == "ai":
+                        # Sentence spans are whitespace-trimmed by the classifier, so
+                        # re-insert the separator the other origins already get.
+                        prefix = " " if current_inlines else ""
                         current_inlines.append(
                             {
                                 "type": "text",
-                                "text": chunk,
+                                "text": prefix + chunk,
                                 "marks": [
                                     {
                                         "type": AIP_MARK,
